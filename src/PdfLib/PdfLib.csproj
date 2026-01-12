@@ -1,0 +1,67 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net45;net48;netstandard2.0;net8.0;net10.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>PdfLib</RootNamespace>
+    <AssemblyName>PdfLib</AssemblyName>
+
+    <!-- Package metadata -->
+    <PackageId>PdfLib</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Your Name</Authors>
+    <Company>Your Company</Company>
+    <Product>PdfLib</Product>
+    <Description>A comprehensive PDF library for .NET supporting generation, parsing, and manipulation.</Description>
+    <PackageTags>pdf;document;generation;parsing;forms;signatures</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <!-- .NET Framework 4.5 specific -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net45'">
+    <DefineConstants>$(DefineConstants);NET45;NETFRAMEWORK;NO_BOUNCYCASTLE;NO_ZXING</DefineConstants>
+  </PropertyGroup>
+
+  <!-- .NET Framework 4.8 specific -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48'">
+    <DefineConstants>$(DefineConstants);NET48;NETFRAMEWORK</DefineConstants>
+  </PropertyGroup>
+
+  <!-- .NET Standard 2.0 specific -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <DefineConstants>$(DefineConstants);NETSTANDARD2_0</DefineConstants>
+  </PropertyGroup>
+
+  <!-- .NET 8.0 specific -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <DefineConstants>$(DefineConstants);NET8_0</DefineConstants>
+  </PropertyGroup>
+
+  <!-- BouncyCastle for frameworks that support it (not net45) -->
+  <ItemGroup Condition="'$(TargetFramework)' != 'net45'">
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
+  </ItemGroup>
+
+  <!-- ZXing.Net for QR code generation (not net45) -->
+  <ItemGroup Condition="'$(TargetFramework)' != 'net45'">
+    <PackageReference Include="ZXing.Net" Version="0.16.9" />
+  </ItemGroup>
+
+  <!-- .NET Framework 4.5 packages -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net45'">
+    <Reference Include="System.IO.Compression" />
+    <PackageReference Include="System.ValueTuple" Version="4.5.0" />
+    <PackageReference Include="Microsoft.Net.Http" Version="2.2.29" />
+  </ItemGroup>
+
+  <!-- .NET Framework 4.8 packages -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
+</Project>

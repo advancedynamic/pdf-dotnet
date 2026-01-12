@@ -1,0 +1,285 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using PdfLib.Parser.Objects;
+
+namespace PdfLib.Writer
+{
+    /// <summary>
+    /// Writes PDF objects to a stream.
+    /// </summary>
+    public sealed class ObjectWriter
+    {
+        private readonly Stream _stream;
+        private readonly Encoding _encoding;
+
+        /// <summary>
+        /// Gets the current position in the stream.
+        /// </summary>
+        public long Position => _stream.Position;
+
+        /// <summary>
+        /// Creates an object writer for the given stream.
+        /// </summary>
+        public ObjectWriter(Stream stream)
+        {
+            _stream = stream ?? throw new ArgumentNullException(nameof(stream));
+            _encoding = Encoding.GetEncoding("ISO-8859-1");
+        }
+
+        /// <summary>
+        /// Writes raw bytes to the stream.
+        /// </summary>
+        public void WriteBytes(byte[] bytes)
+        {
+            _stream.Write(bytes, 0, bytes.Length);
+        }
+
+        /// <summary>
+        /// Writes a string to the stream.
+        /// </summary>
+        public void Write(string text)
+        {
+            var bytes = _encoding.GetBytes(text);
+            WriteBytes(bytes);
+        }
+
+        /// <summary>
+        /// Writes a line to the stream.
+        /// </summary>
+        public void WriteLine(string text = "")
+        {
+            Write(text + "\n");
+        }
+
+        /// <summary>
+        /// Writes any PDF object.
+        /// </summary>
+        public void WriteObject(PdfObject obj)
+        {
+            switch (obj)
+            {
+                case PdfNull _:
+                    WriteNull();
+                    break;
+
+                case PdfBoolean b:
+                    WriteBoolean(b);
+                    break;
+
+                case PdfNumber n:
+                    WriteNumber(n);
+                    break;
+
+                case PdfString s:
+                    WriteString(s);
+                    break;
+
+                case PdfName name:
+                    WriteName(name);
+                    break;
+
+                case PdfArray array:
+                    WriteArray(array);
+                    break;
+
+                case PdfStream stream:
+                    WriteStream(stream);
+                    break;
+
+                case PdfDictionary dict:
+                    WriteDictionary(dict);
+                    break;
+
+                case PdfReference reference:
+                    WriteReference(reference);
+                    break;
+
+                default:
+                    throw new Exception.WriterException($"Unknown object type: {obj.GetType()}");
+            }
+        }
+
+        /// <summary>
+        /// Writes a null object.
+        /// </summary>
+        public void WriteNull()
+        {
+            Write("null");
+        }
+
+        /// <summary>
+        /// Writes a boolean object.
+        /// </summary>
+        public void WriteBoolean(PdfBoolean b)
+        {
+            Write(b.Value ? "true" : "false");
+        }
+
+        /// <summary>
+        /// Writes a number object.
+        /// </summary>
+        public void WriteNumber(PdfNumber n)
+        {
+            if (n.IsInteger)
+            {
+                Write(n.LongValue.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                var str = n.Value.ToString("0.######", CultureInfo.InvariantCulture);
+                Write(str);
+            }
+        }
+
+        /// <summary>
+        /// Writes a string object.
+        /// </summary>
+        public void WriteString(PdfString s)
+        {
+            if (s.IsHexadecimal)
+            {
+                WriteHexString(s);
+            }
+            else
+            {
+                WriteLiteralString(s);
+            }
+        }
+
+        private void WriteLiteralString(PdfString s)
+        {
+            Write("(");
+            foreach (var b in s.Bytes)
+            {
+                switch (b)
+                {
+                    case (byte)'\n': Write("\\n"); break;
+                    case (byte)'\r': Write("\\r"); break;
+                    case (byte)'\t': Write("\\t"); break;
+                    case (byte)'\b': Write("\\b"); break;
+                    case (byte)'\f': Write("\\f"); break;
+                    case (byte)'(': Write("\\("); break;
+                    case (byte)')': Write("\\)"); break;
+                    case (byte)'\\': Write("\\\\"); break;
+                    default:
+                        if (b < 32 || b > 126)
+                        {
+                            Write($"\\{b:000}");
+                        }
+                        else
+                        {
+                            WriteBytes(new[] { b });
+                        }
+                        break;
+                }
+            }
+            Write(")");
+        }
+
+        private void WriteHexString(PdfString s)
+        {
+            Write("<");
+            foreach (var b in s.Bytes)
+            {
+                Write($"{b:X2}");
+            }
+            Write(">");
+        }
+
+        /// <summary>
+        /// Writes a name object.
+        /// </summary>
+        public void WriteName(PdfName name)
+        {
+            Write("/");
+            foreach (var c in name.Value)
+            {
+                if (c < 33 || c > 126 || c == '#' || c == '/' || c == '[' || c == ']' ||
+                    c == '(' || c == ')' || c == '<' || c == '>' || c == '{' || c == '}' ||
+                    c == '%')
+                {
+                    Write($"#{(int)c:X2}");
+                }
+                else
+                {
+                    Write(c.ToString());
+                }
+            }
+        }
+
+        /// <summary>
+        /// Writes an array object.
+        /// </summary>
+        public void WriteArray(PdfArray array)
+        {
+            Write("[");
+            var first = true;
+            foreach (var item in array)
+            {
+                if (!first) Write(" ");
+                first = false;
+                WriteObject(item);
+            }
+            Write("]");
+        }
+
+        /// <summary>
+        /// Writes a dictionary object.
+        /// </summary>
+        public void WriteDictionary(PdfDictionary dict)
+        {
+            Write("<<");
+            foreach (var entry in dict)
+            {
+                Write("/");
+                Write(entry.Key);
+                Write(" ");
+                WriteObject(entry.Value);
+                Write(" ");
+            }
+            Write(">>");
+        }
+
+        /// <summary>
+        /// Writes a stream object.
+        /// </summary>
+        public void WriteStream(PdfStream stream)
+        {
+            // Update length in dictionary
+            stream.Set("Length", PdfNumber.Int(stream.RawData.Length));
+
+            // Write dictionary
+            WriteDictionary(stream);
+            WriteLine();
+
+            // Write stream content
+            WriteLine("stream");
+            WriteBytes(stream.RawData);
+            WriteLine();
+            Write("endstream");
+        }
+
+        /// <summary>
+        /// Writes an indirect reference.
+        /// </summary>
+        public void WriteReference(PdfReference reference)
+        {
+            Write($"{reference.ObjectNumber} {reference.Generation} R");
+        }
+
+        /// <summary>
+        /// Writes an indirect object definition.
+        /// </summary>
+        public long WriteIndirectObject(int objectNumber, int generation, PdfObject obj)
+        {
+            var position = Position;
+            WriteLine($"{objectNumber} {generation} obj");
+            WriteObject(obj);
+            WriteLine();
+            WriteLine("endobj");
+            return position;
+        }
+    }
+}
