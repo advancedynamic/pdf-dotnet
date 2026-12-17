@@ -90,7 +90,7 @@ namespace PdfLib.Manipulation
             var versionStr = Encoding.ASCII.GetString(content, 5, Math.Min(3, content.Length - 5));
             if (versionStr.Length >= 3 && char.IsDigit(versionStr[0]))
             {
-                _version = versionStr[..3];
+                _version = versionStr.Substring(0, 3);
             }
 
             return this;
