@@ -391,7 +391,15 @@ namespace PdfLib.Tests
 
             signer.Sign(inputPath, outputPath);
 
-            File.Exists(outputPath).Should().BeTrue();
+            var signed = File.ReadAllBytes(outputPath);
+            var result = new SignatureValidator(signed).Validate("Signature1");
+            result.Errors.Should().BeEmpty();
+            result.IsValid.Should().BeTrue();
+
+            // Changing a signed byte must break the signature.
+            var text = System.Text.Encoding.GetEncoding("ISO-8859-1").GetString(signed);
+            signed[text.IndexOf("Document to Sign", StringComparison.Ordinal)] ^= 1;
+            new SignatureValidator(signed).Validate("Signature1").IsValid.Should().BeFalse();
         }
 
         [Fact]
@@ -431,7 +439,9 @@ namespace PdfLib.Tests
                    .SetFieldPage(1);
             signer2.Sign(output1Path, output2Path);
 
-            File.Exists(output2Path).Should().BeTrue();
+            var validator = new SignatureValidator(output2Path);
+            validator.GetSignatureFieldNames().Should().Equal("Signature1", "Signature2");
+            validator.ValidateAll().Should().OnlyContain(r => r.IsValid);
         }
 
         [Fact]
