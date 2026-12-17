@@ -6,22 +6,98 @@ A comprehensive PDF library for .NET supporting generation, parsing, and manipul
 
 Please consider supporting this project by making a donation via PayPal: https://paypal.me/abahido
 
-## Features
+## Packages
 
-- **PDF Generation** - Create PDFs from scratch with text, graphics, and images
-- **Page Management** - Multiple page sizes, rotation, and page boxes
-- **Cross-Platform** - Works on Windows, macOS, and Linux
-- **Multi-Target** - Supports .NET Framework 4.5+, .NET Standard 2.0, and .NET 8.0
+| Package | Contents |
+|---------|----------|
+| `AdvanceDynamic.Pdf` | PDF generation and manipulation (`PdfLib` namespaces) |
+| `AdvanceDynamic.Pdf.Rdlc` | Renders RDLC report definitions to PDF (`PdfLib.Rdlc`), .NET 10 and later |
 
-## Installation
+They are not on NuGet yet. Build local packages with:
 
 ```bash
-# Via .NET CLI
-dotnet add package PdfLib
-
-# Via Package Manager
-Install-Package PdfLib
+dotnet pack src/PdfLib -c Release -o artifacts
+dotnet pack src/PdfLib.Rdlc -c Release -o artifacts
 ```
+
+## Layout engine
+
+`PdfLib.Layout` (.NET 8 and later) writes documents page by page with embedded, subsetted TrueType fonts
+(full Unicode), wrapped text, PNG images with transparency, and any page size.
+
+```csharp
+using PdfLib.Layout;
+
+var fonts = new FontLibrary()
+    .Add("Body", TrueTypeFont.Load("MyFont-Regular.ttf"))
+    .Add("Body", TrueTypeFont.Load("MyFont-Bold.ttf"), bold: true)
+    .SetFallback("Body");
+
+using var output = File.Create("hello.pdf");
+using var document = new PdfDocumentStream(output, fonts);
+var page = document.NewPage(595.28, 841.89);          // points, origin at the top left
+var style = new PdfTextStyle { Family = "Body", Size = 12 };
+var text = PdfTextBlock.Create(fonts, new[] { new PdfParagraph("x ≤ y", style) }, 400);
+page.DrawText(text, 40, 40, 400);
+```
+
+No fonts are bundled. Register the families your documents use, or a fallback.
+
+`PdfFlowDocument` flows paragraphs, tables and images over pages and draws a header and footer on each.
+Tables wrap text, span rows and columns, and repeat their header rows.
+
+```csharp
+var table = new PdfTable(60, 400) { HeaderRows = 1 };     // column widths in points
+var head = table.AddRow();
+head.Add("No", style);
+head.Add("Description", style, PdfAlign.Center);
+var row = table.AddRow();
+row.Add("1", style, PdfAlign.Right);
+row.Add("A long text wraps inside its cell", style);
+
+var flow = new PdfFlowDocument(fonts, 595.28, 841.89) { FooterHeight = 20 };
+flow.Footer = (canvas, page) => canvas.DrawText(
+    PdfTextBlock.Create(fonts, new[] { new PdfParagraph($"{page.PageNumber} / {page.TotalPages}", style) }, page.Width),
+    page.X, page.Y, page.Width);
+flow.Add(table);
+using var file = File.Create("table.pdf");
+flow.Save(file);
+```
+
+## RDLC reports
+
+```csharp
+using PdfLib.Rdlc;
+
+// Load once and cache: a report is immutable and can render on several threads.
+var functions = new RdlcFunctions().Add("RowColor", args => "White");   // replaces Code.RowColor(...)
+RdlcReport report;
+using (var rdlc = File.OpenRead("Sales.rdlc"))
+    report = RdlcReport.Load(rdlc, "Sales.rdlc", functions);
+
+report.Render(
+    output,
+    new Dictionary<string, object> { ["Sales"] = dataTable },           // DataTable or IEnumerable
+    new Dictionary<string, object?> { ["Period"] = DateTime.Today },
+    new RdlcRenderOptions(fonts) { Overflow = RdlcOverflow.ShrinkToFit });
+```
+
+Content wider than the page continues on extra pages (`RdlcOverflow.Split`, the default) or is scaled down
+(`ShrinkToFit`). Errors are reported as `RdlcException` with the report and element names.
+
+By default a value that cannot be evaluated, or a character no font has, fails the rendering. With
+`DataErrors = RdlcDataErrorHandling.Mark` the cell shows `#Error` (a box for the character) and `Render` returns
+the warnings: report, element, row and reason, without data values. Problems with the definition, missing data
+sets or fields, and unregistered functions always throw.
+
+Supported: 2008/01, 2010/01 and 2016/01 definitions; textboxes (including simple HTML), tablixes with nested
+row and column groups, spans, sorting, filters and repeated headers, rectangles, lines, embedded PNG images,
+page headers and footers, and a subset of VB expressions. The custom code block of a report is never compiled
+or run.
+
+Not supported: charts, subreports, gauges, maps, external or database images, background images and gradients,
+page breaks, multiple columns or sections, vertical text, list paragraphs, recursive groups, and the
+`ReportItems`, `Variables` and `User` collections.
 
 ## Quick Start
 
@@ -117,45 +193,17 @@ PageSize.Letter().Portrait();
 
 ## Supported Frameworks
 
-| Framework | Version |
-|-----------|---------|
-| .NET Framework | 4.5, 4.8 |
-| .NET Standard | 2.0 |
-| .NET | 6.0, 7.0, 8.0 |
+`AdvanceDynamic.Pdf` targets .NET Framework 4.5 and 4.8, .NET Standard 2.0, .NET 8 and .NET 10; the layout
+engine is in the .NET 8 and .NET 10 builds only. `AdvanceDynamic.Pdf.Rdlc` targets .NET 10.
 
 ## Building from Source
 
-### Prerequisites
-
-- .NET SDK 8.0 or later
-- For .NET Framework targets: Windows with .NET Framework SDK
-
-### Build
+Requires the .NET 10 SDK.
 
 ```bash
-# Restore and build
-dotnet restore
 dotnet build
-
-# Run tests
-dotnet test
-
-# Create NuGet package
-dotnet pack -c Release
+dotnet test -f net10.0
 ```
-
-## Roadmap
-
-- [x] Core PDF structure and writing
-- [x] Page sizes and boxes
-- [x] Basic text rendering
-- [x] Graphics primitives
-- [ ] PDF parsing
-- [ ] Font embedding
-- [ ] Image support (JPEG, PNG)
-- [ ] Form fields
-- [ ] Digital signatures
-- [ ] PDF/A compliance
 
 ## License
 

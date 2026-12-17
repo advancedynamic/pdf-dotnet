@@ -93,7 +93,8 @@ namespace PdfLib.Parser.Objects
                     default:
                         if (b < 32 || b > 126)
                         {
-                            sb.AppendFormat("\\{0:000}", b);
+                            // PDF escapes are octal.
+                            sb.Append('\\').Append(Convert.ToString(b, 8).PadLeft(3, '0'));
                         }
                         else
                         {

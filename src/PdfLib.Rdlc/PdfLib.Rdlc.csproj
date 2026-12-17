@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>PdfLib.Rdlc</RootNamespace>
+    <AssemblyName>PdfLib.Rdlc</AssemblyName>
+    <PackageId>AdvanceDynamic.Pdf.Rdlc</PackageId>
+    <Version>1.0.0-preview.3</Version>
+    <Description>Renders RDLC report definitions to PDF with AdvanceDynamic.Pdf. Fully managed.</Description>
+    <PackageTags>pdf;rdlc;report</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PdfLib\PdfLib.csproj" />
+  </ItemGroup>
+
+</Project>
