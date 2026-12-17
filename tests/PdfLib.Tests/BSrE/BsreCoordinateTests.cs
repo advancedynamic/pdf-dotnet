@@ -32,7 +32,7 @@ namespace PdfLib.Tests.BSrE
         private const int DefaultQrSize = 80;
 
         // BSrE API base URL (your actual URL)
-        private const string BsreApiBaseUrl = "http://10.231.105.8/api/sign/pdf";
+        private const string BsreApiBaseUrl = "http://bsre.example.invalid/api/sign/pdf";
 
         public BsreCoordinateTests(ITestOutputHelper output)
         {
@@ -219,7 +219,7 @@ namespace PdfLib.Tests.BSrE
             double pdfY = 318.53;  // From bottom (PDF standard)
             double pageHeight = 841.92;
 
-            string baseUrl = "http://10.231.105.8/api/sign/pdf";
+            string baseUrl = "http://bsre.example.invalid/api/sign/pdf";
             string commonParams = "&reason=Dokumen%20ditandatangani%20secara%20elektronik&nik=1234567890123452";
 
             _output.WriteLine("1. API v1 (Bottom-Left Origin) - Direct coordinates:");
@@ -368,31 +368,31 @@ namespace PdfLib.Tests.BSrE
 
             _output.WriteLine("");
             _output.WriteLine("   TEST URL A (yAxis from top, text dimensions - closest to your working URL):");
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?{baseParams}&yAxis={yOption1}&height={(int)coordinates.RawHeight}&width={(int)coordinates.RawWidth}{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?{baseParams}&yAxis={yOption1}&height={(int)coordinates.RawHeight}&width={(int)coordinates.RawWidth}{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("   TEST URL B (yAxis from top, QR size 80):");
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?{baseParams}&yAxis={yOption1}&height=80&width=80{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?{baseParams}&yAxis={yOption1}&height=80&width=80{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("   TEST URL C (direct pdfY, text dimensions):");
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?{baseParams}&yAxis={yOption3}&height={(int)coordinates.RawHeight}&width={(int)coordinates.RawWidth}{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?{baseParams}&yAxis={yOption3}&height={(int)coordinates.RawHeight}&width={(int)coordinates.RawWidth}{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("   TEST URL D (direct pdfY, QR size 80):");
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?{baseParams}&yAxis={yOption3}&height=80&width=80{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?{baseParams}&yAxis={yOption3}&height=80&width=80{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("   *** RECOMMENDED - TEST URL E (pdfY - 28 offset, text dimensions) ***");
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?{baseParams}&yAxis={yOption5}&height=10&width=57{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?{baseParams}&yAxis={yOption5}&height=10&width=57{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("   TEST URL F (pdfY - textHeight - 20, text dimensions):");
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?{baseParams}&yAxis={yOption6}&height=10&width=57{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?{baseParams}&yAxis={yOption6}&height=10&width=57{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("   YOUR WORKING URL (for comparison):");
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?tampilan=visible&page=0&image=false&tag_koordinat=%7B%7BQR_CODE%7D%7D&xAxis=310&yAxis=290&height=10&width=57{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?tampilan=visible&page=0&image=false&tag_koordinat=%7B%7BQR_CODE%7D%7D&xAxis=310&yAxis=290&height=10&width=57{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("4. SYSTEMATIC Y-AXIS TEST URLs");
@@ -404,13 +404,13 @@ namespace PdfLib.Tests.BSrE
             int[] yTestValues = { 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 700, 800 };
             foreach (var yTest in yTestValues)
             {
-                _output.WriteLine($"   yAxis={yTest}: http://10.231.105.8/api/sign/pdf?tampilan=visible&page=0&image=false&xAxis={coordinates.XAxis}&yAxis={yTest}&height=50&width=50{endParams}");
+                _output.WriteLine($"   yAxis={yTest}: http://bsre.example.invalid/api/sign/pdf?tampilan=visible&page=0&image=false&xAxis={coordinates.XAxis}&yAxis={yTest}&height=50&width=50{endParams}");
             }
 
             _output.WriteLine("");
             _output.WriteLine("5. TEST WITHOUT tag_koordinat (coordinates only)");
             _output.WriteLine("-".PadRight(40, '-'));
-            _output.WriteLine($"   http://10.231.105.8/api/sign/pdf?tampilan=visible&page=0&image=false&xAxis={coordinates.XAxis}&yAxis=300&height=50&width=50{endParams}");
+            _output.WriteLine($"   http://bsre.example.invalid/api/sign/pdf?tampilan=visible&page=0&image=false&xAxis={coordinates.XAxis}&yAxis=300&height=50&width=50{endParams}");
 
             _output.WriteLine("");
             _output.WriteLine("6. ANALYSIS");
@@ -588,7 +588,7 @@ namespace PdfLib.Tests.BSrE
 
         /// <summary>
         /// Generate complete BSrE API URL
-        /// Matches format: http://10.231.105.8/api/sign/pdf?tampilan=visible&page=0&image=false&tag_koordinat={{QR_CODE}}&xAxis=309&yAxis=318&height=80&width=80&reason=...&linkQR=...&nik=...
+        /// Matches format: http://bsre.example.invalid/api/sign/pdf?tampilan=visible&page=0&image=false&tag_koordinat={{QR_CODE}}&xAxis=309&yAxis=318&height=80&width=80&reason=...&linkQR=...&nik=...
         /// </summary>
         private string GenerateBsreApiUrl(
             QrCodeCoordinates coordinates,
