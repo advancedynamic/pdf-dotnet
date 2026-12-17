@@ -132,6 +132,10 @@ namespace PdfLib.Rdlc
 
             var rows = Paginator.Rows(body, bodyHeight);
             var columns = Paginator.Columns(contentWidth, body.Elements, usableWidth, body.Sides);
+            var lastSide = Paginator.Side(body.Sides, columns[columns.Count - 1], usableWidth);
+            if (contentWidth - columns[columns.Count - 1] > usableWidth - (lastSide == null ? 0 : lastSide.Right - lastSide.Left) + 0.5)
+                throw new RdlcException(report.Name, "Body", "The content needs more than " + columns.Count +
+                    " pages across. Use RdlcOverflow.ShrinkToFit or a wider page.");
             var pages = new List<(Paginator.Slice Slice, double Left, double Right)>();
             foreach (var slice in rows)
             {
