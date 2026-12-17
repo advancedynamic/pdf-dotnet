@@ -80,6 +80,17 @@ namespace PdfLib.Rdlc.Tests
             return Report(tablix, "2cm", footer, schema: schema);
         }
 
+        /// <summary>A row header followed by columns too wide for one page.</summary>
+        public static string RowHeaders(bool repeat) =>
+            Report("<Tablix Name=\"wide\"><TablixBody>" + Columns("12cm", "12cm") + "<TablixRows>" +
+                   Row(Box("a", "=\"kiri \" & Fields!Name.Value"), Box("b", "=\"kanan \" & Fields!Name.Value")) +
+                   "</TablixRows></TablixBody>" +
+                   "<TablixColumnHierarchy><TablixMembers><TablixMember/><TablixMember/></TablixMembers></TablixColumnHierarchy>" +
+                   "<TablixRowHierarchy><TablixMembers><TablixMember><Group Name=\"Lines\"/><TablixHeader><Size>3cm</Size><CellContents>" +
+                   Box("side", "=\"kepala \" & Fields!Name.Value") + "</CellContents></TablixHeader></TablixMember></TablixMembers></TablixRowHierarchy>" +
+                   (repeat ? "<RepeatRowHeaders>true</RepeatRowHeaders>" : "") +
+                   "<DataSetName>Rows</DataSetName></Tablix>", "2cm");
+
         /// <summary>A header row that repeats for each group.</summary>
         public static string Grouped() =>
             Report("<Tablix Name=\"grouped\"><TablixBody>" + Columns("8cm") + "<TablixRows>" +

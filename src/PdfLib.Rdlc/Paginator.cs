@@ -104,13 +104,15 @@ namespace PdfLib.Rdlc
         }
 
         /// <summary>Left edges of the horizontal pages for content wider than the page.</summary>
-        public static List<double> Columns(double width, IReadOnlyList<Element> elements, double available)
+        public static List<double> Columns(double width, IReadOnlyList<Element> elements, double available,
+            IReadOnlyList<SideRegion> sides)
         {
             var starts = new List<double> { 0 };
             double start = 0;
-            while (width - start > available + 0.5 && starts.Count < 200)
+            while (width - start > available - SideWidth(sides, start, available) + 0.5 && starts.Count < 200)
             {
-                double cut = start + available;
+                double room = available - SideWidth(sides, start, available);
+                double cut = start + room;
                 bool moved = true;
                 while (moved)
                 {
@@ -118,7 +120,7 @@ namespace PdfLib.Rdlc
                     foreach (var e in elements)
                     {
                         if ((e is TextElement || e is Picture) && e.X < cut - 0.5 && e.X + e.Width > cut + 0.5 &&
-                            e.X > start + 0.5 && e.Width <= available)
+                            e.X > start + 0.5 && e.Width <= room)
                         {
                             cut = e.X;
                             moved = true;
@@ -131,5 +133,23 @@ namespace PdfLib.Rdlc
 
             return starts;
         }
+
+        /// <summary>The repeated row header of a page that starts at the given position.</summary>
+        public static SideRegion? Side(IReadOnlyList<SideRegion> sides, double start, double available)
+        {
+            SideRegion? widest = null;
+            foreach (var side in sides)
+            {
+                double width = side.Right - side.Left;
+                if (start >= side.Right - 0.01 && start < side.End - 0.5 && width <= available * 0.8 &&
+                    (widest == null || width > widest.Right - widest.Left))
+                    widest = side;
+            }
+
+            return widest;
+        }
+
+        private static double SideWidth(IReadOnlyList<SideRegion> sides, double start, double available) =>
+            Side(sides, start, available) is { } side ? side.Right - side.Left : 0;
     }
 }

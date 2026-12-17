@@ -131,18 +131,16 @@ namespace PdfLib.Rdlc
                 throw new RdlcException(report.Name, "Page", "Margins, header and footer leave no room for the body.");
 
             var rows = Paginator.Rows(body, bodyHeight);
-            var columns = Paginator.Columns(contentWidth, body.Elements, usableWidth);
-            if (columns.Count > 1 && report.Body.Items.SelectMany(Descendants).OfType<TablixItem>().FirstOrDefault(t => t.RepeatRowHeaders) is { } wide)
-                throw new RdlcException(report.Name, "Tablix " + wide.Name,
-                    "RepeatRowHeaders is not supported when the report is split over pages; use ShrinkToFit or a wider page.");
-
+            var columns = Paginator.Columns(contentWidth, body.Elements, usableWidth, body.Sides);
             var pages = new List<(Paginator.Slice Slice, double Left, double Right)>();
             foreach (var slice in rows)
             {
                 var onSlice = new List<(Paginator.Slice, double, double)>();
                 for (int i = 0; i < columns.Count; i++)
                 {
-                    double left = columns[i], right = i + 1 < columns.Count ? columns[i + 1] : left + usableWidth;
+                    double left = columns[i];
+                    var side = Paginator.Side(body.Sides, left, usableWidth);
+                    double right = i + 1 < columns.Count ? columns[i + 1] : left + usableWidth - (side == null ? 0 : side.Right - side.Left);
                     if (slice.Elements.Any(e => e.X < right - 0.5 && e.X + e.Width > left + 0.5))
                         onSlice.Add((slice, left, right));
                 }
@@ -167,19 +165,40 @@ namespace PdfLib.Rdlc
                     DrawBand(layouter, canvas, report.Header, global, x, y, left, right, first, last);
 
                     double top = y + headerHeight;
-                    canvas.BeginClip(x - 1, top - 1, right - left + 2, bodyHeight + 2);
+                    var side = Paginator.Side(body.Sides, left, usableWidth);
+                    double shift = side == null ? 0 : side.Right - side.Left;
+                    if (side != null)
+                    {
+                        // The row header cells of this page's rows, to the left of the continued columns.
+                        canvas.BeginClip(x - 1, top - 1, shift + 1, bodyHeight + 2);
+                        double at = top;
+                        foreach (var region in slice.Repeats)
+                        {
+                            foreach (var e in region.Header)
+                                if (side.Header.Contains(e)) e.Draw(canvas, x - side.Left, at - region.HeaderTop);
+                            at += region.HeaderBottom - region.HeaderTop;
+                        }
+
+                        var shown = new HashSet<Element>(side.Header);
+                        foreach (var e in slice.Elements)
+                            if (shown.Contains(e)) e.Draw(canvas, x - side.Left, at - slice.Top);
+                        canvas.EndClip();
+                    }
+
+                    double bodyX = x + shift;
+                    canvas.BeginClip(bodyX - (side == null ? 1 : 0), top - 1, right - left + 2, bodyHeight + 2);
                     double offset = top;
                     foreach (var region in slice.Repeats)
                     {
                         foreach (var e in region.Header)
-                            if (e.X < right && e.X + e.Width >= left) e.Draw(canvas, x - left, offset - region.HeaderTop);
+                            if (e.X < right && e.X + e.Width >= left) e.Draw(canvas, bodyX - left, offset - region.HeaderTop);
                         offset += region.HeaderBottom - region.HeaderTop;
                     }
 
-                    canvas.BeginClip(x - 1, offset - (slice.Repeats.Count == 0 ? 1 : 0), right - left + 2,
+                    canvas.BeginClip(bodyX - (side == null ? 1 : 0), offset - (slice.Repeats.Count == 0 ? 1 : 0), right - left + 2,
                         slice.Bottom - slice.Top + (slice.Repeats.Count == 0 ? 2 : 1));
                     foreach (var e in slice.Elements)
-                        if (e.X < right - 0.01 && e.X + e.Width >= left) e.Draw(canvas, x - left, offset - slice.Top);
+                        if (e.X < right - 0.01 && e.X + e.Width >= left) e.Draw(canvas, bodyX - left, offset - slice.Top);
                     canvas.EndClip();
                     canvas.EndClip();
 
@@ -191,9 +210,6 @@ namespace PdfLib.Rdlc
 
             return new RdlcRenderResult(pages.Count, session.Warnings, session.WarningCount);
         }
-
-        private static IEnumerable<Item> Descendants(Item item) =>
-            item is RectangleItem r ? r.Items.SelectMany(Descendants).Prepend(item) : new[] { item };
 
         private static void DrawBand(Layouter layouter, PdfPageCanvas canvas, Band? band, Context context,
             double x, double y, double left, double right, bool first, bool last)

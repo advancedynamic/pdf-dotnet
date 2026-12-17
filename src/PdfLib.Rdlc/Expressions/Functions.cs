@@ -63,7 +63,7 @@ namespace PdfLib.Rdlc.Expressions
 
             // VB evaluates every argument of IIf and Switch; only the chosen one is evaluated here.
             Add("iif", 3, 3, a => a.Bool(0) ? a[1] : a[2]);
-            Add("switch", 2, 200, a =>
+            Add("switch", 2, 10000, a =>
             {
                 for (int i = 0; i + 1 < a.Count; i += 2)
                     if (a.Bool(i)) return a[i + 1];
@@ -84,7 +84,7 @@ namespace PdfLib.Rdlc.Expressions
                     default: throw new ArgumentException("Unsupported StrConv conversion.");
                 }
             });
-            Add("choose", 2, 200, a => a.Int(0) >= 1 && a.Int(0) < a.Count ? a[a.Int(0)] : null);
+            Add("choose", 2, 10000, a => a.Int(0) >= 1 && a.Int(0) < a.Count ? a[a.Int(0)] : null);
             Add("format", 1, 2, a => Values.Format(a[0], a.Count > 1 ? a.Text(1) : null, a.Culture));
             Add("string.format", 1, 50, a =>
             {
@@ -192,6 +192,8 @@ namespace PdfLib.Rdlc.Expressions
                 int start = a.Int(0) - 1;
                 return start >= s.Length ? 0 : s.IndexOf(a.Text(2), start, StringComparison.Ordinal) + 1;
             });
+            // Recursive hierarchies are rejected at load, so every group is at level 0.
+            Add("level", 0, 1, _ => 0);
             Add("strcomp", 2, 3, a => Math.Sign(string.Compare(a.Text(0), a.Text(1),
                 a.Count > 2 && a.Int(2) == 1 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)));
             Add("replace", 3, 3, a =>

@@ -43,6 +43,27 @@ page.DrawText(text, 40, 40, 400);
 
 No fonts are bundled. Register the families your documents use, or a fallback.
 
+`PdfFlowDocument` flows paragraphs, tables and images over pages and draws a header and footer on each.
+Tables wrap text, span rows and columns, and repeat their header rows.
+
+```csharp
+var table = new PdfTable(60, 400) { HeaderRows = 1 };     // column widths in points
+var head = table.AddRow();
+head.Add("No", style);
+head.Add("Description", style, PdfAlign.Center);
+var row = table.AddRow();
+row.Add("1", style, PdfAlign.Right);
+row.Add("A long text wraps inside its cell", style);
+
+var flow = new PdfFlowDocument(fonts, 595.28, 841.89) { FooterHeight = 20 };
+flow.Footer = (canvas, page) => canvas.DrawText(
+    PdfTextBlock.Create(fonts, new[] { new PdfParagraph($"{page.PageNumber} / {page.TotalPages}", style) }, page.Width),
+    page.X, page.Y, page.Width);
+flow.Add(table);
+using var file = File.Create("table.pdf");
+flow.Save(file);
+```
+
 ## RDLC reports
 
 ```csharp
@@ -75,8 +96,8 @@ page headers and footers, and a subset of VB expressions. The custom code block 
 or run.
 
 Not supported: charts, subreports, gauges, maps, external or database images, background images and gradients,
-page breaks, multiple columns or sections, vertical text, list paragraphs, recursive groups, `ReportItems`,
-`Variables` and `User` collections, and `RepeatRowHeaders` on a report split across pages.
+page breaks, multiple columns or sections, vertical text, list paragraphs, recursive groups, and the
+`ReportItems`, `Variables` and `User` collections.
 
 ## Quick Start
 

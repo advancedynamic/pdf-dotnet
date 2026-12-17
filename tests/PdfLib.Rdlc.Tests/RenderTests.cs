@@ -248,6 +248,27 @@ namespace PdfLib.Rdlc.Tests
             shrunk[0].Should().Contain("Jumlah").And.Contain("Baris 3");
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void RowHeaders_RepeatOnContinuationPagesWhenAsked(bool repeat)
+        {
+            var pages = Sample.Pages(Sample.Render(Sample.RowHeaders(repeat), Sample.Data(2)));
+
+            pages.Should().HaveCount(2);
+            pages[1].Should().Contain("kanan Baris 2");
+            pages[1].Contains("kepala Baris 2").Should().Be(repeat);
+        }
+
+        [Fact]
+        public void CustomCode_ReceivesTheFieldsCollection()
+        {
+            var functions = new RdlcFunctions().Add("Name", args => ((IReadOnlyDictionary<string, object?>)args[0]!)["Name"]);
+            var rdlc = Sample.Table(nameExpression: "=\"isi \" & Code.Name(Fields)");
+
+            Sample.Text(Sample.Render(rdlc, Sample.Data(2), functions)).Should().Contain("isi Baris 2");
+        }
+
         [Fact]
         public void CustomCode_UsesRegisteredFunction()
         {
@@ -311,6 +332,80 @@ namespace PdfLib.Rdlc.Tests
             using var pdf = PdfDocument.Open(output.ToArray());
             pdf.GetPage(1).Height.Should().BeApproximately(4251.97, 0.1);
             pdf.GetPage(1).Text.Should().Be("besar");
+        }
+    }
+
+    public class FlowDocumentTests
+    {
+        private static readonly PdfTextStyle Style = new PdfTextStyle { Family = "Roboto", Size = 10 };
+
+        private static (int Pages, System.Collections.Generic.List<string> Text) Save(PdfTable table)
+        {
+            var document = new PdfFlowDocument(Sample.Fonts, 400, 400, 20) { HeaderHeight = 20, FooterHeight = 20 };
+            document.Header = (canvas, info) => Write(canvas, "Kop", info.X, info.Y);
+            document.Footer = (canvas, info) => Write(canvas, $"{info.PageNumber} / {info.TotalPages}", info.X, info.Y);
+            document.Add(table);
+            var output = new MemoryStream();
+            var pages = document.Save(output);
+            return (pages, Sample.Pages(output.ToArray()));
+        }
+
+        private static void Write(PdfPageCanvas canvas, string text, double x, double y) =>
+            canvas.DrawText(PdfTextBlock.Create(Sample.Fonts, new[] { new PdfParagraph(text, Style) }, 200), x, y, 200);
+
+        [Fact]
+        public void Table_RepeatsHeaderRowsAndNumbersPages()
+        {
+            var table = new PdfTable(60, 200) { HeaderRows = 1 };
+            var head = table.AddRow();
+            head.Add("Nomor", Style).Background = new PdfColor(200, 0, 0);
+            head.Add("Uraian", Style, PdfAlign.Center);
+            for (int i = 1; i <= 100; i++)
+            {
+                var row = table.AddRow();
+                row.Add(i.ToString(), Style, PdfAlign.Right);
+                row.Add("baris-" + i, Style);
+            }
+
+            var (pages, text) = Save(table);
+
+            pages.Should().BeGreaterThan(3);
+            for (int i = 0; i < pages; i++)
+                text[i].Should().Contain("Kop").And.Contain("Uraian").And.Contain($"{i + 1} / {pages}");
+            string.Join(" ", text).Should().Contain("baris-100");
+        }
+
+        [Fact]
+        public void Table_HandlesSpans()
+        {
+            var table = new PdfTable(80, 80, 80);
+            table.AddRow().Add("lebar-penuh", Style).ColSpan = 3;
+            var second = table.AddRow();
+            second.Add("tinggi", Style).RowSpan = 2;
+            second.Add("b", Style);
+            second.Add("c", Style);
+            var third = table.AddRow();
+            third.Add("d", Style);
+            third.Add("e", Style);
+
+            var (pages, text) = Save(table);
+
+            pages.Should().Be(1);
+            text[0].Should().Contain("lebar-penuh").And.Contain("tinggi").And.Contain("e");
+        }
+
+        [Fact]
+        public void RowTallerThanAPage_IsSplitWithoutLosingText()
+        {
+            var table = new PdfTable(100);
+            table.AddRow().Add(string.Join("\n", Enumerable.Range(1, 90).Select(i => "larik-" + i)), Style);
+
+            var (pages, text) = Save(table);
+
+            pages.Should().BeGreaterThan(2);
+            var all = string.Join(" ", text);
+            for (int i = 1; i <= 90; i++)
+                all.Should().Contain("larik-" + i);
         }
     }
 }

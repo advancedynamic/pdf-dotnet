@@ -471,7 +471,9 @@ namespace PdfLib.Rdlc.Expressions
                 case "vbnewline": return _ => "\n";
                 case "vblf": return _ => "\n";
                 case "vbtab": return _ => " ";
-                case "fields": return Field();
+                case "fields":
+                    // Fields on its own is the whole collection, usually handed to a custom function.
+                    return Peek.Kind == Kind.Symbol && Peek.Text is "!" or "(" or "." ? Field() : Row();
                 case "parameters": return Parameter();
                 case "globals": return Global();
                 case "new": return NewObject();
@@ -517,6 +519,15 @@ namespace PdfLib.Rdlc.Expressions
             Expect(")");
             return name;
         }
+
+        private static Node Row() => c =>
+        {
+            var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            if (c.CurrentData is { } data && c.CurrentRow is { } row)
+                foreach (var field in data.Fields)
+                    values[field.Key] = row[field.Value];
+            return values;
+        };
 
         private Node Field()
         {

@@ -14,7 +14,8 @@ namespace PdfLib.Rdlc
 
         /// <summary>
         /// Registers a function. It must be thread safe if reports are rendered in parallel.
-        /// Register everything before loading reports.
+        /// Register everything before loading reports. When an expression passes <c>Fields</c> itself, the argument
+        /// is an <c>IReadOnlyDictionary&lt;string, object?&gt;</c> of the current row.
         /// </summary>
         public RdlcFunctions Add(string name, Func<object?[], object?> function)
         {

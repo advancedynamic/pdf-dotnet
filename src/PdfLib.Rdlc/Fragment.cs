@@ -28,6 +28,15 @@ namespace PdfLib.Rdlc
         public readonly List<Element> Header = new List<Element>();
     }
 
+    /// <summary>Row header cells to show again on the horizontal pages that continue a tablix.</summary>
+    internal sealed class SideRegion
+    {
+        /// <summary>Horizontal extent of the header cells, and the right edge of the tablix.</summary>
+        public double Left, Right, End;
+
+        public readonly List<Element> Header = new List<Element>();
+    }
+
     /// <summary>The laid out form of an item or container, positioned relative to its own top left.</summary>
     internal sealed class Fragment
     {
@@ -38,6 +47,8 @@ namespace PdfLib.Rdlc
         public readonly List<(double Top, double Bottom)> Keep = new List<(double, double)>();
 
         public readonly List<RepeatRegion> Repeats = new List<RepeatRegion>();
+
+        public readonly List<SideRegion> Sides = new List<SideRegion>();
 
         /// <summary>Moves the content of another fragment into this one.</summary>
         public void Append(Fragment other, double dx, double dy)
@@ -67,6 +78,14 @@ namespace PdfLib.Rdlc
                 }
 
                 Repeats.Add(r);
+            }
+
+            foreach (var side in other.Sides)
+            {
+                side.Left += dx;
+                side.Right += dx;
+                side.End += dx;
+                Sides.Add(side);
             }
         }
     }

@@ -213,8 +213,15 @@ namespace PdfLib.Rdlc
                 i = end;
             }
 
+            var side = tablix.RepeatRowHeaders && rowAxis.HeaderSize > 0
+                ? new SideRegion { Left = 0, Right = rowAxis.HeaderSize, End = x[x.Length - 1] }
+                : null;
+            if (side != null) table.Sides.Add(side);
+
             foreach (var cell in cells)
             {
+                if (side != null && cell.X + cell.Width <= side.Right + 0.01)
+                    side.Header.AddRange(cell.Fragment.Elements);
                 double height = y[cell.Row + cell.RowSpan] - y[cell.Row];
                 Stretch(cell.Fragment, cell.Item, cell.Width, height);
                 if (regionOfRow.TryGetValue(cell.Row, out var region))
