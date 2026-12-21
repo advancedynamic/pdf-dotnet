@@ -43,6 +43,14 @@ namespace PdfLib.Rdlc.Expressions
                 case "sum": case "avg": case "min": case "max": case "count": case "countdistinct":
                 case "first": case "last": case "countrows":
                     return Aggregate(name, nodes);
+                case "level":
+                    if (nodes.Length > 1) throw new FormatException("Level with a scope argument is not supported.");
+                    return c =>
+                    {
+                        var scope = c.Scope;
+                        while (scope != null && scope.Level == 0 && scope.Parent != null && !scope.Recursive) scope = scope.Parent;
+                        return scope?.Level ?? 0;
+                    };
                 case "rownumber": return RowNumber(nodes);
                 case "previous": return Previous(nodes);
                 case "lookup": return Lookup(nodes);
@@ -193,7 +201,6 @@ namespace PdfLib.Rdlc.Expressions
                 return start >= s.Length ? 0 : s.IndexOf(a.Text(2), start, StringComparison.Ordinal) + 1;
             });
             // Recursive hierarchies are rejected at load, so every group is at level 0.
-            Add("level", 0, 1, _ => 0);
             Add("strcomp", 2, 3, a => Math.Sign(string.Compare(a.Text(0), a.Text(1),
                 a.Count > 2 && a.Int(2) == 1 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)));
             Add("replace", 3, 3, a =>

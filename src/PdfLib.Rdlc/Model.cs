@@ -86,6 +86,9 @@ namespace PdfLib.Rdlc
         public string? GroupName;
         public bool HasGroup;
         public readonly List<Expression> GroupBy = new List<Expression>();
+
+        /// <summary>Set for a recursive group: the key of the parent instance.</summary>
+        public Expression? ParentKey;
         public readonly List<FilterRule> Filters = new List<FilterRule>();
         public readonly List<SortRule> Sort = new List<SortRule>();
         public Item? Header;

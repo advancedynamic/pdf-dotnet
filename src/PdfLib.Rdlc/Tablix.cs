@@ -378,7 +378,43 @@ namespace PdfLib.Rdlc
                 scopes = order.Select(l => new Scope(parent.Data, l, name, parent)).ToList();
             }
 
-            return Sort(scopes, member.Sort, session);
+            scopes = Sort(scopes, member.Sort, session);
+            return member.ParentKey == null ? scopes : Tree(member, scopes, parent, session);
+        }
+
+        /// <summary>Orders the instances of a recursive group depth first and records each one's level.</summary>
+        private static List<Scope> Tree(Member member, List<Scope> scopes, Scope parent, Session session)
+        {
+            string Key(Expression e, Scope s) => Values.Text(e.Evaluate(new Context(session, s, 0)), session.Culture);
+            var ids = scopes.Select(s => Key(member.GroupBy[0], s)).ToList();
+            var byId = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < scopes.Count; i++) byId.TryAdd(ids[i], i);
+            var children = new List<int>[scopes.Count + 1];
+            for (int i = 0; i <= scopes.Count; i++) children[i] = new List<int>();
+            for (int i = 0; i < scopes.Count; i++)
+            {
+                var up = Key(member.ParentKey!, scopes[i]);
+                // A missing or unknown parent, or a parent that is itself, makes a top level instance.
+                children[byId.TryGetValue(up, out var p) && p != i ? p : scopes.Count].Add(i);
+            }
+
+            var result = new List<Scope>();
+            var seen = new bool[scopes.Count];
+            void Visit(int index, int level)
+            {
+                if (seen[index]) return;
+                seen[index] = true;
+                var scope = scopes[index];
+                scope.Level = level;
+                scope.Recursive = true;
+                result.Add(scope);
+                foreach (var child in children[index]) Visit(child, level + 1);
+            }
+
+            foreach (var root in children[scopes.Count]) Visit(root, 0);
+            // Instances in a cycle are not reachable from a root; keep them at the top level.
+            for (int i = 0; i < scopes.Count; i++) Visit(i, 0);
+            return result;
         }
 
         private static List<Scope> Sort(List<Scope> scopes, List<SortRule> rules, Session session)

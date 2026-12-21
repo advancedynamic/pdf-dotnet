@@ -445,6 +445,38 @@ namespace PdfLib.Tests
         }
 
         [Fact]
+        public void Signature_DocumentWithXrefStream_IsSignedAndValid()
+        {
+            var latin1 = System.Text.Encoding.GetEncoding("ISO-8859-1");
+            var body = new System.IO.MemoryStream();
+            var offsets = new long[4];
+            void Put(string text) { var b = latin1.GetBytes(text); body.Write(b, 0, b.Length); }
+            Put("%PDF-1.5\n");
+            offsets[1] = body.Position; Put("1 0 obj\n<</Type /Catalog /Pages 2 0 R>>\nendobj\n");
+            offsets[2] = body.Position; Put("2 0 obj\n<</Type /Pages /Kids [3 0 R] /Count 1>>\nendobj\n");
+            offsets[3] = body.Position; Put("3 0 obj\n<</Type /Page /Parent 2 0 R /MediaBox [0 0 300 300]>>\nendobj\n");
+            var xrefAt = body.Position;
+            var rows = new System.IO.MemoryStream();
+            rows.Write(new byte[] { 0, 0, 0, 0, 0, 0xFF, 0xFF }, 0, 7);
+            for (var i = 1; i <= 3; i++)
+                rows.Write(new byte[] { 1, 0, 0, (byte)(offsets[i] >> 8), (byte)offsets[i], 0, 0 }, 0, 7);
+            rows.Write(new byte[] { 1, 0, 0, (byte)(xrefAt >> 8), (byte)xrefAt, 0, 0 }, 0, 7);
+            Put("4 0 obj\n<</Type /XRef /Size 5 /W [1 4 2] /Root 1 0 R /Length " + rows.Length + ">>\nstream\n");
+            body.Write(rows.ToArray(), 0, (int)rows.Length);
+            Put("\nendstream\nendobj\nstartxref\n" + xrefAt + "\n%%EOF\n");
+
+            using var rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=Stream Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+
+            var signed = new PdfSigner(cert, "Signature1").Sign(body.ToArray());
+
+            var result = new SignatureValidator(signed).Validate("Signature1");
+            result.Errors.Should().BeEmpty();
+            result.IsValid.Should().BeTrue();
+        }
+
+        [Fact]
         public void Signature_ValidateSignature()
         {
             // Create and sign a document

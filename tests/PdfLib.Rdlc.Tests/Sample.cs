@@ -49,7 +49,7 @@ namespace PdfLib.Rdlc.Tests
             $"<Report xmlns=\"http://schemas.microsoft.com/sqlserver/reporting/{schema}/reportdefinition\">" +
             "<Language>id-ID</Language>" +
             "<DataSets><DataSet Name=\"Rows\"><Fields>" +
-            string.Concat(new[] { "Group", "Name", "Year", "Amount" }.Select(f => $"<Field Name=\"{f}\"><DataField>{f}</DataField></Field>")) +
+            string.Concat(new[] { "Group", "Name", "Year", "Amount", "Id", "ParentId" }.Select(f => $"<Field Name=\"{f}\"><DataField>{f}</DataField></Field>")) +
             "</Fields></DataSet></DataSets>" +
             "<ReportParameters><ReportParameter Name=\"Date\"><DataType>DateTime</DataType></ReportParameter></ReportParameters>" +
             extra +
@@ -60,8 +60,11 @@ namespace PdfLib.Rdlc.Tests
 
         /// <summary>A table with a repeated header row, one detail row and a total.</summary>
         public static string Table(string firstWidth = "3cm", string nameExpression = "=Replace(Fields!Name.Value, \";\", vbCrLf)",
-            string schema = "2010/01")
+            string schema = "2010/01", string? group = null, string? parent = null)
         {
+            var details = group == null ? "<Group Name=\"Details\"/>" :
+                "<Group Name=\"Details\"><GroupExpressions><GroupExpression>" + group + "</GroupExpression></GroupExpressions>" +
+                (parent == null ? "" : "<Parent>" + parent + "</Parent>") + "</Group>";
             var tablix =
                 "<Tablix Name=\"main\"><TablixBody>" + Columns(firstWidth, "8cm", "4cm") + "<TablixRows>" +
                 Row(Box("h1", "No"), Box("h2", "Uraian"), Box("h3", "Jumlah")) +
@@ -72,7 +75,7 @@ namespace PdfLib.Rdlc.Tests
                 "<TablixColumnHierarchy><TablixMembers><TablixMember/><TablixMember/><TablixMember/></TablixMembers></TablixColumnHierarchy>" +
                 "<TablixRowHierarchy><TablixMembers>" +
                 "<TablixMember><KeepWithGroup>After</KeepWithGroup><RepeatOnNewPage>true</RepeatOnNewPage></TablixMember>" +
-                "<TablixMember><Group Name=\"Details\"/></TablixMember>" +
+                "<TablixMember>" + details + "</TablixMember>" +
                 "<TablixMember><KeepWithGroup>Before</KeepWithGroup></TablixMember>" +
                 "</TablixMembers></TablixRowHierarchy><DataSetName>Rows</DataSetName></Tablix>";
             var footer = Box("pages", "=\"Halaman \" & Globals!PageNumber & \" dari \" & Globals!TotalPages",

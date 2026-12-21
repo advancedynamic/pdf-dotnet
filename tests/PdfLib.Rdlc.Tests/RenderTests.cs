@@ -261,6 +261,27 @@ namespace PdfLib.Rdlc.Tests
         }
 
         [Fact]
+        public void RecursiveGroup_IsOrderedDepthFirstAndKnowsItsLevel()
+        {
+            var rdlc = Sample.Table(nameExpression: "=Level() & \":\" & Fields!Name.Value", group: "=Fields!Id.Value", parent: "=Fields!ParentId.Value");
+            var data = new System.Data.DataTable("Rows");
+            data.Columns.Add("Id", typeof(int));
+            data.Columns.Add("ParentId", typeof(int));
+            data.Columns.Add("Name", typeof(string));
+            data.Columns.Add("Amount", typeof(int));
+            data.Rows.Add(3, 1, "anak-a", 1);
+            data.Rows.Add(1, System.DBNull.Value, "akar", 1);
+            data.Rows.Add(4, 3, "cucu", 1);
+            data.Rows.Add(2, 1, "anak-b", 1);
+
+            var text = Sample.Text(Sample.Render(rdlc, data));
+
+            text.IndexOf("0:akar").Should().BeLessThan(text.IndexOf("1:anak-a"));
+            text.IndexOf("1:anak-a").Should().BeLessThan(text.IndexOf("2:cucu"));
+            text.IndexOf("2:cucu").Should().BeLessThan(text.IndexOf("1:anak-b"));
+        }
+
+        [Fact]
         public void CustomCode_ReceivesTheFieldsCollection()
         {
             var functions = new RdlcFunctions().Add("Name", args => ((IReadOnlyDictionary<string, object?>)args[0]!)["Name"]);

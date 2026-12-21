@@ -138,7 +138,7 @@ namespace PdfLib.Security
 
         /// <summary>
         /// Signs PDF bytes. The signature is added as an incremental update, so earlier signatures stay valid.
-        /// Documents that are encrypted or use cross-reference streams are not supported.
+        /// Encrypted documents are not supported.
         /// </summary>
         public byte[] Sign(byte[] pdfBytes)
         {
@@ -146,8 +146,9 @@ namespace PdfLib.Security
             var latin1 = Encoding.GetEncoding("ISO-8859-1");
 
             var previousXref = FindStartXref(pdfBytes, latin1);
-            if (previousXref < 0 || previousXref + 4 > pdfBytes.Length || latin1.GetString(pdfBytes, (int)previousXref, 4) != "xref")
-                throw new Exception.SecurityException("Only documents with a classic cross-reference table can be signed.");
+            if (previousXref < 0 || previousXref + 4 > pdfBytes.Length)
+                throw new Exception.SecurityException("The document has no usable startxref.");
+            var classicXref = latin1.GetString(pdfBytes, (int)previousXref, 4) == "xref";
             var trailer = new XrefParser(pdfBytes).Parse();
             if (trailer.Encrypt != null)
                 throw new Exception.SecurityException("Encrypted documents cannot be signed.");
@@ -242,13 +243,39 @@ namespace PdfLib.Security
                 WriteIndirectObject(output, latin1, parser.RootRef!.ObjectNumber, catalog);
 
                 var xrefPosition = output.Position;
-                Write("xref\n");
-                foreach (var entry in offsets)
-                    Write(entry.Key + " 1\n" + entry.Value.ToString("D10", CultureInfo.InvariantCulture) + " 00000 n \n");
-                Write("trailer\n<</Size " + (size + 3) + " /Root " + parser.RootRef!.ObjectNumber + " 0 R");
-                if (trailer.Info != null) Write(" /Info " + trailer.Info.ObjectNumber + " " + trailer.Info.Generation + " R");
-                if (trailer.Id != null) Write(" /ID " + trailer.Id.ToPdfString());
-                Write(" /Prev " + previousXref + ">>\nstartxref\n" + xrefPosition + "\n%%EOF\n");
+                var common = " /Root " + parser.RootRef!.ObjectNumber + " 0 R" +
+                             (trailer.Info != null ? " /Info " + trailer.Info.ObjectNumber + " " + trailer.Info.Generation + " R" : "") +
+                             (trailer.Id != null ? " /ID " + trailer.Id.ToPdfString() : "") + " /Prev " + previousXref;
+                if (classicXref)
+                {
+                    Write("xref\n");
+                    foreach (var entry in offsets)
+                        Write(entry.Key + " 1\n" + entry.Value.ToString("D10", CultureInfo.InvariantCulture) + " 00000 n \n");
+                    Write("trailer\n<</Size " + (size + 3) + common + ">>\n");
+                }
+                else
+                {
+                    // The previous table is a cross-reference stream, so the update gets one too.
+                    var streamNumber = size + 3;
+                    offsets[streamNumber] = xrefPosition;
+                    var rows = new MemoryStream();
+                    var index = new StringBuilder();
+                    foreach (var entry in offsets)
+                    {
+                        index.Append(entry.Key).Append(" 1 ");
+                        rows.WriteByte(1);
+                        for (var shift = 24; shift >= 0; shift -= 8) rows.WriteByte((byte)(entry.Value >> shift));
+                        rows.WriteByte(0);
+                        rows.WriteByte(0);
+                    }
+
+                    Write(streamNumber + " 0 obj\n<</Type /XRef /Size " + (size + 4) + " /W [1 4 2] /Index [" + index.ToString().TrimEnd() + "]" +
+                          common + " /Length " + rows.Length + ">>\nstream\n");
+                    output.Write(rows.ToArray(), 0, (int)rows.Length);
+                    Write("\nendstream\nendobj\n");
+                }
+
+                Write("startxref\n" + xrefPosition + "\n%%EOF\n");
 
                 var result = output.ToArray();
 

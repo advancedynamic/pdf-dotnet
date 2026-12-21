@@ -91,13 +91,13 @@ the warnings: report, element, row and reason, without data values. Problems wit
 sets or fields, and unregistered functions always throw.
 
 Supported: 2008/01, 2010/01 and 2016/01 definitions; textboxes (including simple HTML), tablixes with nested
-row and column groups, spans, sorting, filters and repeated headers, rectangles, lines, embedded PNG images,
+row and column groups (including recursive ones), spans, sorting, filters and repeated headers, rectangles, lines, embedded PNG images,
 page headers and footers, and a subset of VB expressions. The custom code block of a report is never compiled
 or run.
 
 Not supported: charts, subreports, gauges, maps, external or database images, background images and gradients,
-page breaks, multiple columns or sections, vertical text, list paragraphs, recursive groups, and the
-`ReportItems`, `Variables` and `User` collections.
+page breaks, multiple columns or sections, vertical text, list paragraphs, and the `ReportItems`,
+`Variables` and `User` collections.
 
 ## Quick Start
 

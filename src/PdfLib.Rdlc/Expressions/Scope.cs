@@ -54,6 +54,12 @@ namespace PdfLib.Rdlc.Expressions
         public string Name { get; }
         public Scope? Parent { get; }
 
+        /// <summary>Depth of the group instance in a recursive hierarchy; 0 for the top level.</summary>
+        public int Level { get; set; }
+
+        /// <summary>True for instances of a recursive group.</summary>
+        public bool Recursive { get; set; }
+
         /// <summary>Caches results that are the same for the whole scope, such as sums.</summary>
         public Dictionary<string, object?> Cache => _cache ??= new Dictionary<string, object?>();
     }

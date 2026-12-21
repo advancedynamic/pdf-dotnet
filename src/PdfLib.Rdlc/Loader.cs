@@ -455,7 +455,7 @@ namespace PdfLib.Rdlc
                     foreach (var g in List(group, "GroupExpressions", "GroupExpression"))
                         member.GroupBy.Add(Expr(g.Value, element));
                     member.Filters.AddRange(Filters(group, element));
-                    if (Child(group, "Parent") != null) throw Fail(element, "Recursive hierarchy groups are not supported.");
+                    if (Child(group, "Parent") is { } parent) member.ParentKey = Expr(parent.Value, element);
                     if (Child(group, "PageBreak") is { } pb && (Text(pb, "BreakLocation") ?? "None") != "None")
                         throw Fail(element, "Page breaks are not supported.");
                 }
