@@ -1,6 +1,7 @@
 #if !NO_BOUNCYCASTLE
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -136,191 +137,258 @@ namespace PdfLib.Security
         }
 
         /// <summary>
-        /// Signs PDF bytes.
+        /// Signs PDF bytes. The signature is added as an incremental update, so earlier signatures stay valid.
+        /// Encrypted documents are not supported.
         /// </summary>
         public byte[] Sign(byte[] pdfBytes)
         {
-            // Parse the original PDF
             var parser = PdfParser.FromBytes(pdfBytes);
+            var latin1 = Encoding.GetEncoding("ISO-8859-1");
 
-            // Prepare signature field
+            var previousXref = FindStartXref(pdfBytes, latin1);
+            if (previousXref < 0 || previousXref + 4 > pdfBytes.Length)
+                throw new Exception.SecurityException("The document has no usable startxref.");
+            var classicXref = latin1.GetString(pdfBytes, (int)previousXref, 4) == "xref";
+            var trailer = new XrefParser(pdfBytes).Parse();
+            if (trailer.Encrypt != null)
+                throw new Exception.SecurityException("Encrypted documents cannot be signed.");
+
             _signatureField.SignerName = CertificateInfo.GetDisplayName();
-            _signatureField.Reason = _reason;
-            _signatureField.Location = _location;
-            _signatureField.ContactInfo = _contactInfo;
-            _signatureField.SignDate = _signDate ?? DateTime.Now;
+            var signDate = _signDate ?? DateTime.Now;
+
+            var catalog = Copy(parser.GetCatalog());
+            var acroForm = catalog.Get("AcroForm") is { } existing && parser.Resolve(existing) is PdfDictionary form
+                ? Copy(form)
+                : new PdfDictionary();
+            var fields = new PdfArray();
+            if (acroForm.Get("Fields") is { } list && parser.Resolve(list) is PdfArray current)
+            {
+                foreach (var field in current)
+                {
+                    if (parser.Resolve(field) is PdfDictionary dictionary && (dictionary.Get("T") as PdfString)?.Text == _signatureField.Name)
+                        throw new Exception.SecurityException("The document already has a field named '" + _signatureField.Name + "'.");
+                    fields.Add(field);
+                }
+            }
+
+            var pageReference = FindPage(parser, Math.Max(1, _signatureField.Page));
+            var page = Copy((PdfDictionary)parser.ResolveReference(pageReference));
+
+            var size = trailer.Size;
+            var valueNumber = size;
+            var widgetNumber = size + 1;
+            var appearanceNumber = size + 2;
+            const int contentsSize = 8192; // Room for the PKCS#7 signature.
+
+            fields.Add(new PdfReference(widgetNumber, 0));
+            acroForm.Set("Fields", fields);
+            acroForm.Set("SigFlags", PdfNumber.Int(3)); // SignaturesExist | AppendOnly
+            catalog.Set("AcroForm", acroForm);
+
+            var annotations = new PdfArray();
+            if (page.Get("Annots") is { } annots && parser.Resolve(annots) is PdfArray present)
+            {
+                foreach (var annotation in present)
+                    annotations.Add(annotation);
+            }
+
+            annotations.Add(new PdfReference(widgetNumber, 0));
+            page.Set("Annots", annotations);
 
             using (var output = new MemoryStream())
             {
-                // Copy original PDF content
-                output.Write(pdfBytes, 0, pdfBytes.Length);
-
-                // Track positions for incremental update
-                var modifiedObjects = new Dictionary<int, (long offset, PdfObject obj)>();
-                var encoding = Encoding.GetEncoding("ISO-8859-1");
-
-                // Allocate new object numbers
-                var maxObjNum = GetMaxObjectNumber(parser);
-                var sigFieldObjNum = maxObjNum + 1;
-                var sigValueObjNum = maxObjNum + 2;
-                var appearanceObjNum = maxObjNum + 3;
-
-                // Create signature value dictionary with placeholder
-                var contentsSize = 8192; // Reserve space for PKCS#7 signature
-                var sigValueDict = CreateSignatureValueDictionary(contentsSize);
-
-                // Build the modified PDF
-                var beforeSig = output.Position;
-
-                // Write signature value object
-                var sigValueOffset = output.Position;
-                WriteIndirectObject(output, encoding, sigValueObjNum, sigValueDict);
-
-                // Record byte range positions
-                var byteRangeStart = FindByteRangePosition(output.ToArray(), sigValueOffset);
-                var contentsStart = FindContentsPosition(output.ToArray(), sigValueOffset);
-
-                // Write signature field
-                var sigFieldOffset = output.Position;
-                var sigFieldDict = CreateSignatureFieldDictionary(sigValueObjNum, _signatureField.Page);
-                WriteIndirectObject(output, encoding, sigFieldObjNum, sigFieldDict);
-
-                // Write appearance stream
-                var appearanceOffset = output.Position;
-                var appearanceStream = _signatureField.CreateAppearanceStream();
-                WriteIndirectObject(output, encoding, appearanceObjNum, appearanceStream);
-
-                // Update catalog with AcroForm if needed
-                var catalog = parser.GetCatalog();
-                var updatedCatalog = UpdateCatalogWithSignature(catalog, sigFieldObjNum, parser);
-
-                var catalogObjNum = parser.RootRef!.ObjectNumber;
-                var catalogOffset = output.Position;
-                WriteIndirectObject(output, encoding, catalogObjNum, updatedCatalog);
-
-                // Write incremental xref
-                var xrefOffset = output.Position;
-                WriteIncrementalXref(output, encoding, new[]
+                void Write(string text)
                 {
-                    (sigValueObjNum, sigValueOffset),
-                    (sigFieldObjNum, sigFieldOffset),
-                    (appearanceObjNum, appearanceOffset),
-                    (catalogObjNum, catalogOffset)
-                }, parser, sigValueObjNum + 3);
+                    var bytes = latin1.GetBytes(text);
+                    output.Write(bytes, 0, bytes.Length);
+                }
 
-                // Update byte range in signature
-                var pdfData = output.ToArray();
-                var afterSig = pdfData.Length;
-                UpdateByteRange(pdfData, byteRangeStart, contentsStart, contentsSize);
+                output.Write(pdfBytes, 0, pdfBytes.Length);
+                Write("\n");
+                var offsets = new SortedDictionary<int, long>();
 
-                // Compute hash and sign
-                var dataToSign = GetDataToSign(pdfData, contentsStart, contentsSize);
-                var signature = CreatePkcs7Signature(dataToSign);
+                // The signature value is written by hand: ByteRange and Contents are patched in place later.
+                offsets[valueNumber] = output.Position;
+                Write(valueNumber + " 0 obj\n<</Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached");
+                Write(Entry("Name", _signatureField.SignerName) + Entry("Reason", _reason) + Entry("Location", _location) +
+                      Entry("ContactInfo", _contactInfo) + Entry("M", FormatPdfDate(signDate)));
+                Write(" /ByteRange ");
+                var byteRangePosition = (int)output.Position;
+                const int byteRangeWidth = 36;
+                Write(new string(' ', byteRangeWidth));
+                Write(" /Contents ");
+                var contentsPosition = (int)output.Position;
+                Write("<" + new string('0', contentsSize * 2) + ">");
+                Write(">>\nendobj\n");
 
-                // Insert signature into contents
-                InsertSignature(pdfData, contentsStart, signature, contentsSize);
+                var rect = _signatureField.GetRect();
+                offsets[widgetNumber] = output.Position;
+                Write(widgetNumber + " 0 obj\n<</Type /Annot /Subtype /Widget /FT /Sig /F 132" +
+                      Entry("T", _signatureField.Name) + " /V " + valueNumber + " 0 R /P " + pageReference.ObjectNumber + " " +
+                      pageReference.Generation + " R /Rect " + rect.ToPdfString() + " /AP <</N " + appearanceNumber +
+                      " 0 R>>>>\nendobj\n");
 
-                return pdfData;
+                var corners = rect.ToDoubleArray();
+                var appearance = Appearance(signDate);
+                offsets[appearanceNumber] = output.Position;
+                Write(string.Format(CultureInfo.InvariantCulture,
+                    "{0} 0 obj\n<</Type /XObject /Subtype /Form /BBox [0 0 {1:0.##} {2:0.##}] /Resources <</Font <</Helv " +
+                    "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>>>> /Length {3}>>\nstream\n{4}\nendstream\nendobj\n",
+                    appearanceNumber, Math.Abs(corners[2] - corners[0]), Math.Abs(corners[3] - corners[1]),
+                    latin1.GetByteCount(appearance), appearance));
+
+                offsets[pageReference.ObjectNumber] = output.Position;
+                WriteIndirectObject(output, latin1, pageReference.ObjectNumber, page);
+                offsets[parser.RootRef!.ObjectNumber] = output.Position;
+                WriteIndirectObject(output, latin1, parser.RootRef!.ObjectNumber, catalog);
+
+                var xrefPosition = output.Position;
+                var common = " /Root " + parser.RootRef!.ObjectNumber + " 0 R" +
+                             (trailer.Info != null ? " /Info " + trailer.Info.ObjectNumber + " " + trailer.Info.Generation + " R" : "") +
+                             (trailer.Id != null ? " /ID " + trailer.Id.ToPdfString() : "") + " /Prev " + previousXref;
+                if (classicXref)
+                {
+                    Write("xref\n");
+                    foreach (var entry in offsets)
+                        Write(entry.Key + " 1\n" + entry.Value.ToString("D10", CultureInfo.InvariantCulture) + " 00000 n \n");
+                    Write("trailer\n<</Size " + (size + 3) + common + ">>\n");
+                }
+                else
+                {
+                    // The previous table is a cross-reference stream, so the update gets one too.
+                    var streamNumber = size + 3;
+                    offsets[streamNumber] = xrefPosition;
+                    var rows = new MemoryStream();
+                    var index = new StringBuilder();
+                    foreach (var entry in offsets)
+                    {
+                        index.Append(entry.Key).Append(" 1 ");
+                        rows.WriteByte(1);
+                        for (var shift = 24; shift >= 0; shift -= 8) rows.WriteByte((byte)(entry.Value >> shift));
+                        rows.WriteByte(0);
+                        rows.WriteByte(0);
+                    }
+
+                    Write(streamNumber + " 0 obj\n<</Type /XRef /Size " + (size + 4) + " /W [1 4 2] /Index [" + index.ToString().TrimEnd() + "]" +
+                          common + " /Length " + rows.Length + ">>\nstream\n");
+                    output.Write(rows.ToArray(), 0, (int)rows.Length);
+                    Write("\nendstream\nendobj\n");
+                }
+
+                Write("startxref\n" + xrefPosition + "\n%%EOF\n");
+
+                var result = output.ToArray();
+
+                // Everything except the Contents string is signed.
+                var afterContents = contentsPosition + contentsSize * 2 + 2;
+                var byteRange = ("[0 " + contentsPosition + " " + afterContents + " " + (result.Length - afterContents) + "]")
+                    .PadRight(byteRangeWidth);
+                if (byteRange.Length > byteRangeWidth)
+                    throw new Exception.SecurityException("The document is too large to sign.");
+                latin1.GetBytes(byteRange, 0, byteRange.Length, result, byteRangePosition);
+
+                var signed = new byte[contentsPosition + (result.Length - afterContents)];
+                Array.Copy(result, signed, contentsPosition);
+                Array.Copy(result, afterContents, signed, contentsPosition, result.Length - afterContents);
+
+                var signature = CreatePkcs7Signature(signed);
+                if (signature.Length > contentsSize)
+                    throw new Exception.SecurityException("The signature does not fit in the reserved space.");
+                var hex = BitConverter.ToString(signature).Replace("-", "");
+                latin1.GetBytes(hex, 0, hex.Length, result, contentsPosition + 1);
+                return result;
             }
         }
 
-        private PdfDictionary CreateSignatureValueDictionary(int contentsSize)
+        private static PdfDictionary Copy(PdfDictionary source)
         {
-            var sig = new PdfDictionary();
-
-            sig.Set("Type", PdfName.Create("Sig"));
-            sig.Set("Filter", PdfName.Create("Adobe.PPKLite"));
-            sig.Set("SubFilter", PdfName.Create("adbe.pkcs7.detached"));
-
-            if (!string.IsNullOrEmpty(_signatureField.SignerName))
-                sig.Set("Name", PdfString.Literal(_signatureField.SignerName));
-
-            if (!string.IsNullOrEmpty(_reason))
-                sig.Set("Reason", PdfString.Literal(_reason));
-
-            if (!string.IsNullOrEmpty(_location))
-                sig.Set("Location", PdfString.Literal(_location));
-
-            if (!string.IsNullOrEmpty(_contactInfo))
-                sig.Set("ContactInfo", PdfString.Literal(_contactInfo));
-
-            var signDate = _signDate ?? DateTime.Now;
-            sig.Set("M", PdfString.Literal(FormatPdfDate(signDate)));
-
-            // ByteRange placeholder
-            sig.Set("ByteRange", new PdfArray(new PdfObject[]
-            {
-                PdfNumber.Int(0),
-                PdfNumber.Int(0),
-                PdfNumber.Int(0),
-                PdfNumber.Int(0)
-            }));
-
-            // Contents placeholder
-            var placeholder = new string('0', contentsSize * 2);
-            sig.Set("Contents", PdfString.Hex(placeholder));
-
-            return sig;
+            var copy = new PdfDictionary();
+            foreach (var entry in source)
+                copy.Set(entry.Key, entry.Value);
+            return copy;
         }
 
-        private PdfDictionary CreateSignatureFieldDictionary(int sigValueObjNum, int page)
+        /// <summary>A text string entry; text outside printable ASCII is written as UTF-16.</summary>
+        private static string Entry(string key, string? value)
         {
-            var dict = new PdfDictionary();
-
-            dict.Set("Type", PdfName.Create("Annot"));
-            dict.Set("Subtype", PdfName.Create("Widget"));
-            dict.Set("FT", PdfName.Create("Sig"));
-            dict.Set("T", PdfString.Literal(_signatureField.Name));
-            dict.Set("V", new PdfReference(sigValueObjNum, 0));
-            dict.Set("F", PdfNumber.Int(132)); // Print | Locked
-            dict.Set("Rect", _signatureField.GetRect());
-
-            return dict;
+            if (string.IsNullOrEmpty(value)) return "";
+            var ascii = true;
+            foreach (var c in value!)
+                ascii &= c >= 32 && c < 127;
+            var text = new StringBuilder(" /").Append(key).Append(' ');
+            if (ascii)
+                return text.Append('(').Append(value.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)")).Append(')').ToString();
+            text.Append("<FEFF");
+            foreach (var c in value)
+                text.Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+            return text.Append('>').ToString();
         }
 
-        private PdfDictionary UpdateCatalogWithSignature(PdfDictionary catalog, int sigFieldObjNum, PdfParser parser)
+        private string Appearance(DateTime signDate)
         {
-            var updated = new PdfDictionary();
+            var lines = new List<string> { "Digitally signed by: " + _signatureField.SignerName };
+            if (!string.IsNullOrEmpty(_reason)) lines.Add("Reason: " + _reason);
+            lines.Add("Date: " + signDate.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
 
-            // Copy existing catalog entries
-            foreach (var entry in catalog)
+            var height = Math.Abs(_signatureField.GetRect().ToDoubleArray()[3] - _signatureField.GetRect().ToDoubleArray()[1]);
+            var text = new StringBuilder("BT /Helv 8 Tf 10 TL ");
+            text.AppendFormat(CultureInfo.InvariantCulture, "4 {0:0.##} Td", height - 10);
+            foreach (var line in lines)
             {
-                updated.Set(entry.Key, entry.Value);
+                var safe = new StringBuilder();
+                foreach (var c in line)
+                    safe.Append(c >= 32 && c < 256 ? c : '?');
+                text.Append(" (").Append(safe.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)")).Append(") Tj T*");
             }
 
-            // Add or update AcroForm
-            var acroForm = catalog.Get("AcroForm") as PdfDictionary;
-            if (acroForm != null)
+            return text.Append(" ET").ToString();
+        }
+
+        private static PdfReference FindPage(PdfParser parser, int number)
+        {
+            var reference = parser.GetCatalog().GetReference("Pages")
+                ?? throw new Exception.SecurityException("The document has no page tree.");
+            var remaining = number - 1;
+            for (var depth = 0; depth < 64; depth++)
             {
-                acroForm = parser.Resolve(acroForm) as PdfDictionary ?? new PdfDictionary();
+                var node = (PdfDictionary)parser.ResolveReference(reference);
+                if (node.GetName("Type") == "Page")
+                    return reference;
+                PdfReference? next = null;
+                foreach (var kid in node.GetArray("Kids") ?? new PdfArray())
+                {
+                    if (!(kid is PdfReference child)) continue;
+                    var dictionary = (PdfDictionary)parser.ResolveReference(child);
+                    var count = dictionary.GetName("Type") == "Pages" ? dictionary.GetInt("Count") ?? 0 : 1;
+                    if (remaining < count)
+                    {
+                        next = child;
+                        break;
+                    }
+
+                    remaining -= count;
+                }
+
+                reference = next ?? throw new Exception.SecurityException("The document has no page " + number + ".");
             }
-            else
+
+            throw new Exception.SecurityException("The page tree is nested too deeply.");
+        }
+
+        private static long FindStartXref(byte[] data, Encoding encoding)
+        {
+            var from = Math.Max(0, data.Length - 2048);
+            var tail = encoding.GetString(data, from, data.Length - from);
+            var at = tail.LastIndexOf("startxref", StringComparison.Ordinal);
+            if (at < 0) return -1;
+            var digits = new StringBuilder();
+            foreach (var c in tail.Substring(at + 9).TrimStart())
             {
-                acroForm = new PdfDictionary();
+                if (!char.IsDigit(c)) break;
+                digits.Append(c);
             }
 
-            var newAcroForm = new PdfDictionary();
-            foreach (var entry in acroForm)
-            {
-                newAcroForm.Set(entry.Key, entry.Value);
-            }
-
-            // Add signature field to Fields array
-            var fields = newAcroForm.GetArray("Fields") ?? new PdfArray();
-            var newFields = new PdfArray();
-            foreach (var field in fields)
-            {
-                newFields.Add(field);
-            }
-            newFields.Add(new PdfReference(sigFieldObjNum, 0));
-            newAcroForm.Set("Fields", newFields);
-
-            // Set signature flags
-            newAcroForm.Set("SigFlags", PdfNumber.Int(3)); // SignaturesExist | AppendOnly
-
-            updated.Set("AcroForm", newAcroForm);
-
-            return updated;
+            return digits.Length == 0 ? -1 : long.Parse(digits.ToString(), CultureInfo.InvariantCulture);
         }
 
         private byte[] CreatePkcs7Signature(byte[] dataToSign)
@@ -384,135 +452,14 @@ namespace PdfLib.Security
             stream.Write(newline, 0, newline.Length);
         }
 
-        private static void WriteIncrementalXref(Stream stream, Encoding encoding,
-            (int objNum, long offset)[] entries, PdfParser parser, int newSize)
-        {
-            var sb = new StringBuilder();
-            sb.AppendLine("xref");
-
-            // Group entries
-            Array.Sort(entries, (a, b) => a.objNum.CompareTo(b.objNum));
-
-            foreach (var (objNum, offset) in entries)
-            {
-                sb.AppendLine($"{objNum} 1");
-                sb.AppendLine($"{offset:D10} 00000 n ");
-            }
-
-            // Trailer
-            sb.AppendLine("trailer");
-            sb.Append("<<");
-            sb.Append($"/Size {newSize}");
-            sb.Append($"/Root {parser.RootRef!.ObjectNumber} 0 R");
-            sb.Append($"/Prev {FindStartXref(parser)}");
-            sb.AppendLine(">>");
-
-            var xrefOffset = stream.Position;
-            var bytes = encoding.GetBytes(sb.ToString());
-            stream.Write(bytes, 0, bytes.Length);
-
-            var startxref = encoding.GetBytes($"startxref\n{xrefOffset}\n%%EOF\n");
-            stream.Write(startxref, 0, startxref.Length);
-        }
-
-        private static int GetMaxObjectNumber(PdfParser parser)
-        {
-            return parser.Xref.Size - 1;
-        }
-
-        private static long FindStartXref(PdfParser parser)
-        {
-            // This would need to find the startxref position in the original PDF
-            return 0; // Simplified - would need actual implementation
-        }
-
-        private static long FindByteRangePosition(byte[] data, long searchStart)
-        {
-            var pattern = Encoding.ASCII.GetBytes("/ByteRange");
-            for (var i = (int)searchStart; i < data.Length - pattern.Length; i++)
-            {
-                var match = true;
-                for (var j = 0; j < pattern.Length && match; j++)
-                {
-                    if (data[i + j] != pattern[j])
-                        match = false;
-                }
-                if (match)
-                    return i;
-            }
-            return -1;
-        }
-
-        private static long FindContentsPosition(byte[] data, long searchStart)
-        {
-            var pattern = Encoding.ASCII.GetBytes("/Contents<");
-            for (var i = (int)searchStart; i < data.Length - pattern.Length; i++)
-            {
-                var match = true;
-                for (var j = 0; j < pattern.Length && match; j++)
-                {
-                    if (data[i + j] != pattern[j])
-                        match = false;
-                }
-                if (match)
-                    return i + 9; // Position after "/Contents"
-            }
-            return -1;
-        }
-
-        private static void UpdateByteRange(byte[] data, long byteRangePos, long contentsPos, int contentsSize)
-        {
-            // Find the actual hex string positions
-            var hexStart = contentsPos + 1; // Skip '<'
-            var hexEnd = hexStart + contentsSize * 2; // Each byte = 2 hex chars
-
-            // ByteRange: [0, beforeContents, afterContents, toEnd]
-            var beforeContents = (int)contentsPos;
-            var afterContents = (int)(hexEnd + 1); // Skip '>'
-            var toEnd = data.Length - afterContents;
-
-            // Update the ByteRange array in the PDF
-            // This is simplified - actual implementation needs to find and replace
-        }
-
-        private static byte[] GetDataToSign(byte[] data, long contentsPos, int contentsSize)
-        {
-            var hexStart = contentsPos + 1;
-            var hexEnd = hexStart + contentsSize * 2;
-
-            var beforeContents = new byte[(int)contentsPos];
-            Array.Copy(data, 0, beforeContents, 0, beforeContents.Length);
-
-            var afterContentsStart = (int)hexEnd + 1;
-            var afterContents = new byte[data.Length - afterContentsStart];
-            Array.Copy(data, afterContentsStart, afterContents, 0, afterContents.Length);
-
-            var result = new byte[beforeContents.Length + afterContents.Length];
-            Array.Copy(beforeContents, result, beforeContents.Length);
-            Array.Copy(afterContents, 0, result, beforeContents.Length, afterContents.Length);
-
-            return result;
-        }
-
-        private static void InsertSignature(byte[] data, long contentsPos, byte[] signature, int maxSize)
-        {
-            var hexStart = (int)contentsPos + 1;
-            var hexSignature = BitConverter.ToString(signature).Replace("-", "");
-
-            // Pad with zeros if needed
-            hexSignature = hexSignature.PadRight(maxSize * 2, '0');
-
-            var hexBytes = Encoding.ASCII.GetBytes(hexSignature);
-            Array.Copy(hexBytes, 0, data, hexStart, Math.Min(hexBytes.Length, maxSize * 2));
-        }
-
         private static string FormatPdfDate(DateTime date)
         {
             var offset = TimeZoneInfo.Local.GetUtcOffset(date);
             var sign = offset >= TimeSpan.Zero ? '+' : '-';
             var hours = Math.Abs(offset.Hours);
             var minutes = Math.Abs(offset.Minutes);
-            return $"D:{date:yyyyMMddHHmmss}{sign}{hours:D2}'{minutes:D2}'";
+            return "D:" + date.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + sign +
+                   hours.ToString("D2", CultureInfo.InvariantCulture) + "'" + minutes.ToString("D2", CultureInfo.InvariantCulture) + "'";
         }
     }
 }

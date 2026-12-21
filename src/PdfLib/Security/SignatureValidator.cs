@@ -218,7 +218,7 @@ namespace PdfLib.Security
 
                 // Extract the signed data
                 var signedData = ExtractSignedData(byteRange);
-                var signatureBytes = contents.Bytes;
+                var signatureBytes = TrimPadding(contents.Bytes);
 
                 // Verify the PKCS#7 signature
                 var verificationResult = VerifyPkcs7Signature(signedData, signatureBytes);
@@ -260,6 +260,22 @@ namespace PdfLib.Security
             }
 
             return null;
+        }
+
+        /// <summary>Drops the zero padding after the DER encoded signature.</summary>
+        private static byte[] TrimPadding(byte[] bytes)
+        {
+            if (bytes.Length < 2 || bytes[0] != 0x30 || (bytes[1] & 0x80) == 0 || (bytes[1] & 0x7F) > 3) return bytes;
+            var count = bytes[1] & 0x7F;
+            if (count == 0 || bytes.Length < 2 + count) return bytes;
+            var length = 0;
+            for (var i = 0; i < count; i++)
+                length = (length << 8) | bytes[2 + i];
+            var total = 2 + count + length;
+            if (total >= bytes.Length) return bytes;
+            var trimmed = new byte[total];
+            Array.Copy(bytes, trimmed, total);
+            return trimmed;
         }
 
         private byte[] ExtractSignedData(PdfArray byteRange)

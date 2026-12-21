@@ -24,6 +24,11 @@
     <PackageReference Include="PdfPig" Version="0.1.9" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Web" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\PdfLib\PdfLib.csproj" />
   </ItemGroup>
