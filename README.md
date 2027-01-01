@@ -13,7 +13,13 @@ Please consider supporting this project by making a donation via PayPal: https:/
 | `AdvanceDynamic.Pdf` | PDF generation and manipulation (`PdfLib` namespaces) |
 | `AdvanceDynamic.Pdf.Rdlc` | Renders RDLC report definitions to PDF (`PdfLib.Rdlc`), .NET 10 and later |
 
-They are not on NuGet yet. Build local packages with:
+The versions under [Releases](https://github.com/advancedynamic/pdf-dotnet/releases) are on NuGet:
+
+```bash
+dotnet add package AdvanceDynamic.Pdf --prerelease
+```
+
+Build local packages with:
 
 ```bash
 dotnet pack src/PdfLib -c Release -o artifacts
@@ -501,4 +507,4 @@ Contributions are welcome! Please read our contributing guidelines before submit
 
 ## Related Projects
 
-- [pdf-lib (PHP)](../pdf-lib) - The PHP version of this library
+- [pdf-lib (PHP)](https://github.com/advancedynamic/pdf-lib) - The PHP version of this library

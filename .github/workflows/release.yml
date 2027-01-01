@@ -1,0 +1,132 @@
+# Publishes the packages to NuGet when a version tag is pushed, for example v1.0.0-preview.4.
+#
+# nuget.org trusts this file by its name ("release.yml") and environment ("nuget"), so there is no API key to store.
+# The repository variable NUGET_USER has the profile name of the nuget.org account that created the policy.
+# Pull requests and manual runs only build and try the packages.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - README.md
+      - src/Directory.Build.props
+      - src/**/*.csproj
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+
+  pack:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(dotnet msbuild src/PdfLib -getProperty:Version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version"
+
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but src/Directory.Build.props has version $VERSION"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tag is not on the main branch"
+            exit 1
+          fi
+
+      - name: Pack
+        run: |
+          dotnet pack src/PdfLib --configuration Release --output packages
+          dotnet pack src/PdfLib.Rdlc --configuration Release --output packages
+
+      - name: Use the packages in a new application
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          packages="$PWD/packages"
+          mkdir "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app"
+          cat > app.csproj <<EOF
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0</TargetFramework>
+              <RestoreAdditionalProjectSources>$packages</RestoreAdditionalProjectSources>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="AdvanceDynamic.Pdf" Version="[$VERSION]" />
+              <PackageReference Include="AdvanceDynamic.Pdf.Rdlc" Version="[$VERSION]" />
+            </ItemGroup>
+          </Project>
+          EOF
+          cat > Program.cs <<'EOF'
+          var pdf = new PdfLib.Html.HtmlConverter().Convert("<h1>Hello</h1>").Render();
+          System.Console.WriteLine($"{typeof(PdfLib.Rdlc.RdlcReport).Assembly.GetName().Name}, {pdf.Length} bytes");
+          return pdf.Length > 500 && pdf[0] == '%' ? 0 : 1;
+          EOF
+          dotnet run
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: packages
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag' && github.repository == 'advancedynamic/pdf-dotnet'
+    needs: [test, pack]
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      # Only this job can get a key for nuget.org, so it builds nothing and its actions have fixed versions.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: packages
+          path: packages
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Get a key that is valid for an hour
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # The symbol packages next to them are pushed as well. Packages that are already there are skipped, so that a run can
+      # be repeated.
+      - name: Push
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          for id in AdvanceDynamic.Pdf AdvanceDynamic.Pdf.Rdlc; do
+            dotnet nuget push "packages/$id.$VERSION.nupkg" --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done

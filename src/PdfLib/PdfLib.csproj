@@ -9,16 +9,11 @@
     <RootNamespace>PdfLib</RootNamespace>
     <AssemblyName>PdfLib</AssemblyName>
 
-    <!-- Package metadata -->
+    <!-- Package metadata, see also Directory.Build.props -->
     <PackageId>AdvanceDynamic.Pdf</PackageId>
-    <Version>1.0.0-preview.4</Version>
-    <Authors>Your Name</Authors>
-    <Company>Your Company</Company>
     <Product>PdfLib</Product>
     <Description>A comprehensive PDF library for .NET supporting generation, parsing, and manipulation.</Description>
     <PackageTags>pdf;document;generation;parsing;forms;signatures</PackageTags>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
   <!-- .NET Framework 4.8 specific -->
