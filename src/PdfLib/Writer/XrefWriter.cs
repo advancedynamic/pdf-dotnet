@@ -132,6 +132,9 @@ namespace PdfLib.Writer
             var encoding = Encoding.GetEncoding("ISO-8859-1");
             var xrefOffset = stream.Position;
 
+            // The stream is an object as well
+            AddEntry(xrefObjectNumber, 0, xrefOffset);
+
             // Sort entries by object number
             _entries.Sort((a, b) => a.ObjectNumber.CompareTo(b.ObjectNumber));
 
@@ -173,7 +176,7 @@ namespace PdfLib.Writer
             // Create xref stream dictionary
             var xrefStream = new PdfStream(new PdfDictionary(), data.ToArray(), false);
             xrefStream.Set("Type", PdfName.Create("XRef"));
-            xrefStream.Set("Size", PdfNumber.Int(_entries.Count > 0 ? _entries[_entries.Count - 1].ObjectNumber + 1 : 0));
+            xrefStream.Set("Size", PdfNumber.Int(Math.Max(trailer.GetInt("Size") ?? 0, _entries[_entries.Count - 1].ObjectNumber + 1)));
             xrefStream.Set("W", new PdfArray(new PdfObject[]
             {
                 PdfNumber.Int(w0),

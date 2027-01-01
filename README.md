@@ -219,6 +219,31 @@ Limits: revocation is not checked, and certificates of the operating system are 
 documents, and of files with damaged cross-reference data, are never valid. A form that was filled after signing
 counts as changed, even if a certification allows it. Signing needs an RSA key and does not add timestamps.
 
+### Read, Merge and Update
+
+```csharp
+using PdfLib.Manipulation;
+using PdfLib.Parser;
+using PdfLib.Parser.Objects;
+using PdfLib.Writer;
+
+var parser = PdfParser.FromFile("input.pdf");
+Console.WriteLine($"{parser.GetPageCount()} pages, repaired: {parser.WasRepaired}");
+
+new Merger().AddFile("a.pdf").AddFile("b.pdf", "1-3,7").Save("merged.pdf");
+
+// Append changes and leave the original bytes as they are.
+var writer = new IncrementalWriter(File.ReadAllBytes("input.pdf"));
+var page = parser.GetPageReference(0)!;
+var changed = new PdfDictionary((PdfDictionary)writer.GetObject(page)!).Set("Rotate", PdfNumber.Int(90));
+File.WriteAllBytes("rotated.pdf", writer.UpdateObject(page, changed).ToArray());
+```
+
+Damaged files are repaired when they are read or merged, but not when they are signed or updated. Encrypted files cannot
+be merged, signed or updated yet. Merging keeps pages with their links and annotations; form fields lose their
+connection to the form, and bookmarks are not copied. `Stamper`, `Cropper`, `Rotator`, `Optimizer` and
+`PlaceholderReplacer` still have a reader of their own that does not know object streams.
+
 ## Supported Frameworks
 
 `AdvanceDynamic.Pdf` targets .NET Framework 4.8, .NET Standard 2.0, .NET 8 and .NET 10; the layout

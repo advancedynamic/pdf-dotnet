@@ -75,38 +75,7 @@ namespace PdfLib.Parser.Objects
         /// </summary>
         public byte[] GetDecodedData()
         {
-            if (!_isEncoded)
-            {
-                return _data;
-            }
-
-            var filterObj = Get("Filter");
-            if (filterObj == null)
-            {
-                return _data;
-            }
-
-            // Handle single filter
-            if (filterObj is PdfName filterName)
-            {
-                return DecodeFilter(filterName.Value, _data);
-            }
-
-            // Handle filter array
-            if (filterObj is PdfArray filterArray)
-            {
-                var result = _data;
-                foreach (var filter in filterArray)
-                {
-                    if (filter is PdfName name)
-                    {
-                        result = DecodeFilter(name.Value, result);
-                    }
-                }
-                return result;
-            }
-
-            return _data;
+            return _isEncoded ? new StreamDecoder(value => value).Decode(this, _data) : _data;
         }
 
         /// <summary>
@@ -149,30 +118,6 @@ namespace PdfLib.Parser.Objects
             return Encoding.UTF8.GetString(data);
         }
 
-        private static byte[] DecodeFilter(string filterName, byte[] data)
-        {
-            switch (filterName)
-            {
-                case "FlateDecode":
-                    return DecodeFlateDecode(data);
-
-                case "ASCIIHexDecode":
-                    return DecodeAsciiHex(data);
-
-                case "ASCII85Decode":
-                    return DecodeAscii85(data);
-
-                case "LZWDecode":
-                    return DecodeLzw(data);
-
-                case "RunLengthDecode":
-                    return DecodeRunLength(data);
-
-                default:
-                    throw new NotSupportedException($"Filter '{filterName}' is not supported.");
-            }
-        }
-
         private static byte[] EncodeFilter(string filterName, byte[] data)
         {
             switch (filterName)
@@ -185,21 +130,6 @@ namespace PdfLib.Parser.Objects
 
                 default:
                     throw new NotSupportedException($"Encoding with filter '{filterName}' is not supported.");
-            }
-        }
-
-        private static byte[] DecodeFlateDecode(byte[] data)
-        {
-            // Skip zlib header (first 2 bytes)
-            if (data.Length < 2)
-                return data;
-
-            using (var inputStream = new MemoryStream(data, 2, data.Length - 2))
-            using (var deflateStream = new DeflateStream(inputStream, CompressionMode.Decompress))
-            using (var outputStream = new MemoryStream())
-            {
-                deflateStream.CopyTo(outputStream);
-                return outputStream.ToArray();
             }
         }
 
@@ -241,29 +171,6 @@ namespace PdfLib.Parser.Objects
             return (b << 16) | a;
         }
 
-        private static byte[] DecodeAsciiHex(byte[] data)
-        {
-            var sb = new StringBuilder();
-            foreach (byte b in data)
-            {
-                char c = (char)b;
-                if (c == '>') break; // End of data
-                if (char.IsWhiteSpace(c)) continue;
-                sb.Append(c);
-            }
-
-            var hex = sb.ToString();
-            if (hex.Length % 2 != 0) hex += "0";
-
-            var result = new byte[hex.Length / 2];
-            for (int i = 0; i < result.Length; i++)
-            {
-                result[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
-            }
-
-            return result;
-        }
-
         private static byte[] EncodeAsciiHex(byte[] data)
         {
             var sb = new StringBuilder();
@@ -273,179 +180,6 @@ namespace PdfLib.Parser.Objects
             }
             sb.Append('>');
             return Encoding.ASCII.GetBytes(sb.ToString());
-        }
-
-        private static byte[] DecodeAscii85(byte[] data)
-        {
-            // Find the end marker ~>
-            var endIndex = -1;
-            for (int i = 0; i < data.Length - 1; i++)
-            {
-                if (data[i] == '~' && data[i + 1] == '>')
-                {
-                    endIndex = i;
-                    break;
-                }
-            }
-
-            var input = endIndex >= 0
-                ? Encoding.ASCII.GetString(data, 0, endIndex)
-                : Encoding.ASCII.GetString(data);
-
-            // Remove whitespace
-            input = System.Text.RegularExpressions.Regex.Replace(input, @"\s", "");
-
-            using (var output = new MemoryStream())
-            {
-                var i = 0;
-                while (i < input.Length)
-                {
-                    if (input[i] == 'z')
-                    {
-                        // Special case: z = 00000000
-                        output.Write(new byte[4], 0, 4);
-                        i++;
-                        continue;
-                    }
-
-                    var chunk = input.Substring(i, Math.Min(5, input.Length - i));
-                    i += chunk.Length;
-
-                    // Pad with 'u' if needed
-                    while (chunk.Length < 5) chunk += 'u';
-
-                    // Decode 5 characters to 4 bytes
-                    long value = 0;
-                    foreach (char c in chunk)
-                    {
-                        value = value * 85 + (c - 33);
-                    }
-
-                    var bytes = new byte[4];
-                    bytes[0] = (byte)(value >> 24);
-                    bytes[1] = (byte)(value >> 16);
-                    bytes[2] = (byte)(value >> 8);
-                    bytes[3] = (byte)value;
-
-                    // Only write the appropriate number of bytes
-                    var bytesToWrite = chunk.Length - 1;
-                    output.Write(bytes, 0, bytesToWrite);
-                }
-
-                return output.ToArray();
-            }
-        }
-
-        private static byte[] DecodeLzw(byte[] data)
-        {
-            // Basic LZW decoder
-            using (var output = new MemoryStream())
-            {
-                var table = new System.Collections.Generic.List<byte[]>();
-                for (int i = 0; i < 256; i++)
-                {
-                    table.Add(new byte[] { (byte)i });
-                }
-                table.Add(Array.Empty<byte>()); // Clear table code (256)
-                table.Add(Array.Empty<byte>()); // EOD code (257)
-
-                var bits = new BitReader(data);
-                var codeSize = 9;
-                var prevCode = -1;
-
-                while (true)
-                {
-                    var code = bits.ReadBits(codeSize);
-                    if (code == -1 || code == 257) break; // EOF or EOD
-
-                    if (code == 256)
-                    {
-                        // Clear table
-                        table.Clear();
-                        for (int i = 0; i < 256; i++)
-                        {
-                            table.Add(new byte[] { (byte)i });
-                        }
-                        table.Add(Array.Empty<byte>());
-                        table.Add(Array.Empty<byte>());
-                        codeSize = 9;
-                        prevCode = -1;
-                        continue;
-                    }
-
-                    byte[] entry;
-                    if (code < table.Count)
-                    {
-                        entry = table[code];
-                    }
-                    else if (code == table.Count && prevCode >= 0)
-                    {
-                        var prev = table[prevCode];
-                        entry = new byte[prev.Length + 1];
-                        Array.Copy(prev, entry, prev.Length);
-                        entry[prev.Length] = prev[0];
-                    }
-                    else
-                    {
-                        break; // Invalid code
-                    }
-
-                    output.Write(entry, 0, entry.Length);
-
-                    if (prevCode >= 0 && table.Count < 4096)
-                    {
-                        var prev = table[prevCode];
-                        var newEntry = new byte[prev.Length + 1];
-                        Array.Copy(prev, newEntry, prev.Length);
-                        newEntry[prev.Length] = entry[0];
-                        table.Add(newEntry);
-
-                        if (table.Count == 512) codeSize = 10;
-                        else if (table.Count == 1024) codeSize = 11;
-                        else if (table.Count == 2048) codeSize = 12;
-                    }
-
-                    prevCode = code;
-                }
-
-                return output.ToArray();
-            }
-        }
-
-        private static byte[] DecodeRunLength(byte[] data)
-        {
-            using (var output = new MemoryStream())
-            {
-                var i = 0;
-                while (i < data.Length)
-                {
-                    var length = (int)data[i++];
-
-                    if (length == 128)
-                    {
-                        break; // EOD
-                    }
-                    else if (length < 128)
-                    {
-                        // Copy next (length + 1) bytes literally
-                        var count = length + 1;
-                        output.Write(data, i, count);
-                        i += count;
-                    }
-                    else
-                    {
-                        // Repeat next byte (257 - length) times
-                        var count = 257 - length;
-                        var b = data[i++];
-                        for (var j = 0; j < count; j++)
-                        {
-                            output.WriteByte(b);
-                        }
-                    }
-                }
-
-                return output.ToArray();
-            }
         }
 
         /// <summary>
@@ -465,6 +199,7 @@ namespace PdfLib.Parser.Objects
             }
 
             _isEncoded = true;
+            Remove("DecodeParms");
             Set("Filter", PdfName.Create(filterName));
             Set("Length", PdfNumber.Int(_data.Length));
             return this;
@@ -478,43 +213,6 @@ namespace PdfLib.Parser.Objects
             var stream = new PdfStream();
             stream.SetContent(content, compress);
             return stream;
-        }
-
-        private class BitReader
-        {
-            private readonly byte[] _data;
-            private int _bytePos;
-            private int _bitPos;
-
-            public BitReader(byte[] data)
-            {
-                _data = data;
-                _bytePos = 0;
-                _bitPos = 0;
-            }
-
-            public int ReadBits(int count)
-            {
-                if (_bytePos >= _data.Length) return -1;
-
-                var result = 0;
-                for (var i = 0; i < count; i++)
-                {
-                    if (_bytePos >= _data.Length) return -1;
-
-                    var bit = (_data[_bytePos] >> (7 - _bitPos)) & 1;
-                    result = (result << 1) | bit;
-
-                    _bitPos++;
-                    if (_bitPos == 8)
-                    {
-                        _bitPos = 0;
-                        _bytePos++;
-                    }
-                }
-
-                return result;
-            }
         }
     }
 }

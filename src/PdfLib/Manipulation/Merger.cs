@@ -1,9 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using PdfLib.Parser;
+using PdfLib.Parser.Objects;
+using PdfLib.Writer;
 
 namespace PdfLib.Manipulation
 {
@@ -121,30 +125,35 @@ namespace PdfLib.Manipulation
                 throw new InvalidOperationException("No PDF sources to merge");
             }
 
-            var allPages = new List<PageData>();
-
+            var writer = new PdfWriter { Version = _version };
+            writer.Root = writer.ReserveObject();
+            var tree = writer.ReserveObject();
+            var kids = new PdfArray();
             foreach (var source in _sources)
             {
-                var parser = new SimplePdfParser(source.Content);
-                var pageCount = parser.GetPageCount();
-                var pageNumbers = ResolvePages(source.Pages, pageCount);
-
-                foreach (var pageNum in pageNumbers)
-                {
-                    var pageDict = parser.GetPage(pageNum - 1);
-                    if (pageDict != null)
-                    {
-                        allPages.Add(new PageData
-                        {
-                            Dictionary = pageDict,
-                            Parser = parser,
-                            Index = pageNum - 1
-                        });
-                    }
-                }
+                var copier = new ObjectCopier(DocumentReader.Open(source.Content), writer);
+                var pages = ResolvePages(source.Pages, copier.PageCount).Select(number => number - 1);
+                foreach (var page in copier.CopyPages(pages, tree))
+                    kids.Add(page);
             }
 
-            return BuildMergedPdf(allPages);
+            var pageTree = new PdfDictionary();
+            pageTree.Set("Type", PdfName.Create("Pages"));
+            pageTree.Set("Kids", kids);
+            pageTree.Set("Count", PdfNumber.Int(kids.Count));
+            writer.SetObject(tree, pageTree);
+
+            var catalog = new PdfDictionary();
+            catalog.Set("Type", PdfName.Create("Catalog"));
+            catalog.Set("Pages", tree);
+            writer.SetObject(writer.Root, catalog);
+
+            var info = new PdfDictionary();
+            info.Set("Producer", PdfString.Literal("PdfLib Merger"));
+            info.Set("CreationDate", PdfString.Literal(
+                "D:" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + "Z"));
+            writer.Info = writer.AddObject(info);
+            return writer.ToArray();
         }
 
         /// <summary>
@@ -231,229 +240,6 @@ namespace PdfLib.Manipulation
             }
 
             return result.Distinct().ToArray();
-        }
-
-        private byte[] BuildMergedPdf(List<PageData> pages)
-        {
-            var sb = new StringBuilder();
-
-            // First pass: count objects
-            var totalObjects = 0;
-            var pageObjectMaps = new List<PageObjectMap>();
-
-            foreach (var pageData in pages)
-            {
-                var referencedObjects = pageData.Parser.CollectReferencedObjects(pageData.Dictionary);
-                pageObjectMaps.Add(new PageObjectMap
-                {
-                    Referenced = referencedObjects,
-                    Parser = pageData.Parser,
-                    Dict = pageData.Dictionary
-                });
-                totalObjects += referencedObjects.Count + 1; // +1 for page object
-            }
-
-            var pagesObjNum = totalObjects + 1;
-
-            sb.Append($"%PDF-{_version}\n");
-            sb.Append("%\xE2\xE3\xCF\xD3\n"); // Binary marker
-
-            var objects = new Dictionary<int, int>(); // obj num -> offset
-            var objectNum = 1;
-            var pageRefs = new List<int>();
-
-            // Second pass: write objects
-            foreach (var pageMap in pageObjectMaps)
-            {
-                var objectMap = new Dictionary<int, int>();
-
-                // Assign new object numbers
-                foreach (var oldId in pageMap.Referenced.Keys)
-                {
-                    objectMap[oldId] = objectNum++;
-                }
-
-                // Write objects with updated references
-                foreach (var kvp in pageMap.Referenced)
-                {
-                    var newId = objectMap[kvp.Key];
-                    objects[newId] = sb.Length;
-                    var content = WriteObject(newId, kvp.Value, objectMap);
-                    sb.Append(content);
-                }
-
-                // Write page object
-                var pageObjNum = objectNum++;
-                pageRefs.Add(pageObjNum);
-                objects[pageObjNum] = sb.Length;
-                var pageContent = WritePageObject(pageObjNum, pageMap.Dict, objectMap, pagesObjNum);
-                sb.Append(pageContent);
-            }
-
-            // Write Pages object
-            objects[pagesObjNum] = sb.Length;
-            sb.Append($"{pagesObjNum} 0 obj\n<<\n/Type /Pages\n/Kids [");
-            foreach (var pageRef in pageRefs)
-            {
-                sb.Append($"{pageRef} 0 R ");
-            }
-            sb.Append($"]\n/Count {pageRefs.Count}\n>>\nendobj\n");
-            objectNum = pagesObjNum + 1;
-
-            // Write Catalog
-            var catalogObjNum = objectNum++;
-            objects[catalogObjNum] = sb.Length;
-            sb.Append($"{catalogObjNum} 0 obj\n<<\n/Type /Catalog\n/Pages {pagesObjNum} 0 R\n>>\nendobj\n");
-
-            // Write Info
-            var infoObjNum = objectNum++;
-            objects[infoObjNum] = sb.Length;
-            var date = $"D:{DateTime.Now:yyyyMMddHHmmss}+00'00'";
-            sb.Append($"{infoObjNum} 0 obj\n<<\n/Producer (PdfLib Merger)\n/CreationDate ({date})\n>>\nendobj\n");
-
-            // Write xref
-            var xrefOffset = sb.Length;
-            sb.Append($"xref\n0 {objectNum}\n");
-            sb.Append("0000000000 65535 f \n");
-
-            for (var i = 1; i < objectNum; i++)
-            {
-                if (objects.TryGetValue(i, out var offset))
-                {
-                    sb.Append($"{offset:D10} 00000 n \n");
-                }
-                else
-                {
-                    sb.Append("0000000000 00000 f \n");
-                }
-            }
-
-            // Write trailer
-            var id = Guid.NewGuid().ToString("N");
-            sb.Append("trailer\n<<\n");
-            sb.Append($"/Size {objectNum}\n");
-            sb.Append($"/Root {catalogObjNum} 0 R\n");
-            sb.Append($"/Info {infoObjNum} 0 R\n");
-            sb.Append($"/ID [<{id}> <{id}>]\n");
-            sb.Append($">>\nstartxref\n{xrefOffset}\n%%EOF\n");
-
-            return Encoding.GetEncoding("ISO-8859-1").GetBytes(sb.ToString());
-        }
-
-        private string WriteObject(int objNum, PdfObjectData obj, Dictionary<int, int> objectMap)
-        {
-            var sb = new StringBuilder();
-            sb.Append($"{objNum} 0 obj\n");
-            sb.Append(SerializeObject(obj, objectMap));
-            sb.Append("\nendobj\n");
-            return sb.ToString();
-        }
-
-        private string WritePageObject(int objNum, PdfObjectData pageDict, Dictionary<int, int> objectMap, int parentObjNum)
-        {
-            var sb = new StringBuilder();
-            sb.Append($"{objNum} 0 obj\n<<\n");
-            sb.Append("/Type /Page\n");
-
-            foreach (var kvp in pageDict.Dict)
-            {
-                if (kvp.Key == "Parent" || kvp.Key == "Type")
-                {
-                    continue;
-                }
-                sb.Append($"/{kvp.Key} {SerializeObject(kvp.Value, objectMap)}\n");
-            }
-
-            sb.Append($"/Parent {parentObjNum} 0 R\n");
-            sb.Append(">>\nendobj\n");
-            return sb.ToString();
-        }
-
-        private string SerializeObject(PdfObjectData obj, Dictionary<int, int> objectMap)
-        {
-            if (obj == null)
-            {
-                return "null";
-            }
-
-            switch (obj.Type)
-            {
-                case PdfObjectType.Reference:
-                    var oldId = obj.IntValue;
-                    var newId = objectMap.ContainsKey(oldId) ? objectMap[oldId] : oldId;
-                    return $"{newId} 0 R";
-
-                case PdfObjectType.Dictionary:
-                    var dictSb = new StringBuilder("<<\n");
-                    foreach (var kvp in obj.Dict)
-                    {
-                        dictSb.Append($"/{kvp.Key} {SerializeObject(kvp.Value, objectMap)}\n");
-                    }
-                    dictSb.Append(">>");
-                    return dictSb.ToString();
-
-                case PdfObjectType.Array:
-                    var items = obj.Array.Select(item => SerializeObject(item, objectMap));
-                    return "[" + string.Join(" ", items) + "]";
-
-                case PdfObjectType.Stream:
-                    var streamSb = new StringBuilder("<<\n");
-                    foreach (var kvp in obj.Dict)
-                    {
-                        if (kvp.Key == "Length")
-                        {
-                            streamSb.Append($"/Length {obj.StreamData.Length}\n");
-                        }
-                        else
-                        {
-                            streamSb.Append($"/{kvp.Key} {SerializeObject(kvp.Value, objectMap)}\n");
-                        }
-                    }
-                    if (!obj.Dict.ContainsKey("Length"))
-                    {
-                        streamSb.Append($"/Length {obj.StreamData.Length}\n");
-                    }
-                    streamSb.Append(">>\nstream\n");
-                    streamSb.Append(obj.StreamData);
-                    streamSb.Append("\nendstream");
-                    return streamSb.ToString();
-
-                case PdfObjectType.Name:
-                    return "/" + obj.StringValue;
-
-                case PdfObjectType.Number:
-                    if (Math.Abs(obj.DoubleValue - Math.Floor(obj.DoubleValue)) < 0.0001)
-                    {
-                        return ((int)obj.DoubleValue).ToString();
-                    }
-                    return obj.DoubleValue.ToString("G");
-
-                case PdfObjectType.String:
-                    return obj.RawString ?? $"({obj.StringValue})";
-
-                case PdfObjectType.Boolean:
-                    return obj.BoolValue ? "true" : "false";
-
-                case PdfObjectType.Null:
-                    return "null";
-
-                default:
-                    return obj.StringValue ?? "null";
-            }
-        }
-
-        private class PageData
-        {
-            public PdfObjectData Dictionary { get; set; }
-            public SimplePdfParser Parser { get; set; }
-            public int Index { get; set; }
-        }
-
-        private class PageObjectMap
-        {
-            public Dictionary<int, PdfObjectData> Referenced { get; set; }
-            public SimplePdfParser Parser { get; set; }
-            public PdfObjectData Dict { get; set; }
         }
     }
 

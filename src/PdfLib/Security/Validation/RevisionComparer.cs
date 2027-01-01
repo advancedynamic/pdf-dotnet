@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PdfLib.Parser;
 using PdfLib.Parser.Objects;
 
 namespace PdfLib.Security.Validation
@@ -28,7 +29,7 @@ namespace PdfLib.Security.Validation
         private static readonly HashSet<string> FormKeys = new HashSet<string> { "Fields", "SigFlags", "DA", "DR" };
 
         private readonly byte[] _data;
-        private readonly RevisionReader _current;
+        private readonly DocumentReader _current;
         private readonly Func<PdfReference, bool> _isIntact;
         private readonly Dictionary<int, SignatureChanges> _results = new Dictionary<int, SignatureChanges>();
         private long _budget;
@@ -38,7 +39,7 @@ namespace PdfLib.Security.Validation
         /// <param name="current">Reader of the complete file.</param>
         /// <param name="isIntact">Tells if the signature value with this reference has been verified.</param>
         /// <param name="budget">Work for all revisions together, in objects read.</param>
-        public RevisionComparer(byte[] data, RevisionReader current, Func<PdfReference, bool> isIntact, long budget = 5000000)
+        public RevisionComparer(byte[] data, DocumentReader current, Func<PdfReference, bool> isIntact, long budget = 5000000)
         {
             _data = data;
             _current = current;
@@ -59,7 +60,7 @@ namespace PdfLib.Security.Validation
             SignatureChanges result;
             try
             {
-                result = new Comparison(this, new RevisionReader(_data, signedLength), signedLength).Classify();
+                result = new Comparison(this, new DocumentReader(_data, signedLength), signedLength).Classify();
             }
             catch (System.Exception)
             {
@@ -73,8 +74,8 @@ namespace PdfLib.Security.Validation
         private sealed class Comparison
         {
             private readonly RevisionComparer _owner;
-            private readonly RevisionReader _old;
-            private readonly RevisionReader _new;
+            private readonly DocumentReader _old;
+            private readonly DocumentReader _new;
             private readonly int _signedLength;
             private readonly HashSet<int> _added = new HashSet<int>();
             private readonly HashSet<int> _changed = new HashSet<int>();
@@ -83,7 +84,7 @@ namespace PdfLib.Security.Validation
             private readonly HashSet<int> _reachable = new HashSet<int>();
             private readonly Dictionary<int, FieldNode> _fields = new Dictionary<int, FieldNode>();
 
-            public Comparison(RevisionComparer owner, RevisionReader old, int signedLength)
+            public Comparison(RevisionComparer owner, DocumentReader old, int signedLength)
             {
                 _owner = owner;
                 _old = old;
@@ -140,7 +141,7 @@ namespace PdfLib.Security.Validation
 
                 foreach (var number in _added)
                 {
-                    var type = _new.GetObject(number) is RevisionStream stream ? _new.GetName(stream.Get("Type")) : null;
+                    var type = _new.GetObject(number) is StreamSlice stream ? _new.GetName(stream.Get("Type")) : null;
                     if (!_reachable.Contains(number) && type != "XRef" && type != "ObjStm")
                         return SignatureChanges.Other;
                 }
@@ -240,12 +241,12 @@ namespace PdfLib.Security.Validation
                 var number = (current as PdfReference)?.ObjectNumber ?? 0;
                 if (isSame && !_changed.Contains(number))
                     return true;
-                if (!(_new.Resolve(current) is RevisionStream stream) || _new.GetName(stream.Get("Type")) != "Metadata" ||
+                if (!(_new.Resolve(current) is StreamSlice stream) || _new.GetName(stream.Get("Type")) != "Metadata" ||
                     (!isSame && !_added.Contains(number)))
                     return false;
 
                 var texts = _new.GetDictionary(_new.Trailer.Get("Info"));
-                if (!XmpComparer.IsUpdate(_old.Resolve(previous) is RevisionStream old ? _old.Decode(old) : null,
+                if (!XmpComparer.IsUpdate(_old.Resolve(previous) is StreamSlice old ? _old.Decode(old) : null,
                         _new.Decode(stream), key => _new.GetText(texts?.Get(key))))
                     return false;
                 _metadata.Add(number);
@@ -283,7 +284,7 @@ namespace PdfLib.Security.Validation
                 if (oldValue is PdfArray oldList && newValue is PdfArray newList)
                     return IsListExtended(oldList.ToList(), newList.ToList());
                 if (!(oldValue is PdfDictionary before) || !(newValue is PdfDictionary after) ||
-                    before is RevisionStream || after is RevisionStream)
+                    before is StreamSlice || after is StreamSlice)
                     return false;
 
                 if (_fields.ContainsKey(number))
@@ -372,7 +373,7 @@ namespace PdfLib.Security.Validation
                 foreach (var entry in _old.Entries)
                 {
                     var value = _old.GetObject(entry.Key);
-                    if (value is PdfDictionary dictionary && !(value is RevisionStream))
+                    if (value is PdfDictionary dictionary && !(value is StreamSlice))
                     {
                         if (entry.Key == root)
                             value = Without(dictionary, "DSS");
