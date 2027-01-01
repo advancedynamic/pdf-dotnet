@@ -43,7 +43,8 @@ namespace PdfLib.Html
             return pdf;
         }
 
-        private static void RenderElement(Page.Page page, LayoutElement element)
+        /// <summary>Draws an element, without its link.</summary>
+        public static void RenderElement(Page.Page page, LayoutElement element)
         {
             var opacity = element.Opacity;
             if (opacity >= 1 && element.Transform == null && element.Clip == null)

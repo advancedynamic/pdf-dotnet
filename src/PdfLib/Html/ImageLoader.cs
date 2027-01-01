@@ -12,7 +12,8 @@ namespace PdfLib.Html
     internal sealed class ImageLoader
     {
         private const int MaxBytes = 20_000_000;
-        private const long MaxPixels = 25_000_000;
+        /// <summary>Largest image. All images of a document can have four times as many pixels.</summary>
+        public const long MaxPixels = 25_000_000;
         private const int MaxDownloads = 100;
         private const int MaxLinks = 40;
 
@@ -65,7 +66,7 @@ namespace PdfLib.Html
 
         /// <summary>Decodes a JPEG or PNG image after checking its size.</summary>
         /// <exception cref="ConversionException">The image is not usable.</exception>
-        private static Image Decode(byte[] data)
+        public static Image Decode(byte[] data)
         {
             if (ImageFactory.DetectImageType(data) == "png" && data.Length >= 24)
             {

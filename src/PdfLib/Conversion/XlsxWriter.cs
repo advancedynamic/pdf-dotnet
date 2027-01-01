@@ -120,7 +120,7 @@ namespace PdfLib.Conversion
             writer.WriteEndElement();
         }
 
-        private static string GetColumnName(int column)
+        public static string GetColumnName(int column)
         {
             var name = "";
             for (; column > 0; column = (column - 1) / 26)

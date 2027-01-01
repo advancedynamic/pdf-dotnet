@@ -13,6 +13,9 @@ namespace PdfLib.Html
         /// <summary>Tag name of a page number. HTML can not contain it.</summary>
         public const string Counter = "::counter";
 
+        /// <summary>Attribute with the marker of a list item that is not numbered by its list. HTML can not contain it.</summary>
+        public const string Marker = "::marker";
+
         private static readonly HashSet<string> Blocks = new HashSet<string>(
             ("div p h1 h2 h3 h4 h5 h6 ul ol li table tr blockquote pre hr header footer section article nav aside figure " +
             "figcaption main address dl dt dd form fieldset legend details summary center caption hgroup dialog search").Split(' '),
