@@ -92,8 +92,8 @@ The standard fonts only have Western European characters. Use `RegisterFont` wit
 
 Untrusted HTML can not read local files or reach the network. `AllowRemoteImages()` and `ConvertUrl()` only connect to
 public servers. Documents that are too large or nested too deeply throw a `ConversionException`.
-How deep depends on the stack of the thread: 1 MB is enough for the other limits, while threads with 512 KB, as on macOS
-with .NET 8, refuse more than about 100 nested inline blocks.
+How deep depends on the stack of the thread. 1 MB is enough for the other limits; with 512 KB, as on macOS with .NET 8, about
+80 nested inline blocks or 150 other blocks are accepted, and with 256 KB, as in some web servers, about 30 or 50.
 
 ## RDLC reports
 
