@@ -1,0 +1,12 @@
+* text=auto
+
+# The tests read these byte by byte.
+*Cases.txt text eol=lf
+
+*.docx binary
+*.pdf binary
+*.pfx binary
+*.pptx binary
+*.ttf binary
+*.xlsx binary
+*.zip binary

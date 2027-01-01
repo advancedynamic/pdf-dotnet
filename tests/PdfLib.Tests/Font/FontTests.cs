@@ -274,7 +274,7 @@ namespace PdfLib.Tests.Font
         private static TrueTypeFont Create(string name) => TrueTypeFont.FromBytes(Data(name));
 
         private static string Encode(TrueTypeFont font, string text) =>
-            Convert.ToHexString(((IEmbeddableFont)font).EncodeText(text));
+            TestCases.ToHex(((IEmbeddableFont)font).EncodeText(text)).ToUpperInvariant();
 
         private static void Write(TrueTypeFont font, string text) => PdfDocument.Create()
             .AddPageObject(new PdfPage().AddText(text, 0, 0, new TextStyle(font, 10))).Render();

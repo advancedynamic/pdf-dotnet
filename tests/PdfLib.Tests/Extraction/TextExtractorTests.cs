@@ -370,13 +370,13 @@ namespace PdfLib.Tests.Extraction
             var entries = new StringBuilder("xref\n0 1\n0000000000 65535 f \n");
             foreach (var (number, value) in objects)
             {
-                entries.Append(CultureInfo.InvariantCulture, $"{number} 1\n{pdf.Length:D10} 00000 n \n");
-                pdf.Append(CultureInfo.InvariantCulture, $"{number} 0 obj\n{value}\nendobj\n");
+                entries.Append(FormattableString.Invariant($"{number} 1\n{pdf.Length:D10} 00000 n \n"));
+                pdf.Append(FormattableString.Invariant($"{number} 0 obj\n{value}\nendobj\n"));
             }
 
             var start = pdf.Length;
-            pdf.Append(entries).Append(CultureInfo.InvariantCulture,
-                $"trailer\n<< /Size {objects.Max(item => item.Number) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n");
+            pdf.Append(entries).Append(FormattableString.Invariant(
+                $"trailer\n<< /Size {objects.Max(item => item.Number) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"));
             return pdf.ToString().Select(c => (byte)c).ToArray();
         }
     }

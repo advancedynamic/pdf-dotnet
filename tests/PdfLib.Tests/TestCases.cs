@@ -1,7 +1,7 @@
-using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Org.BouncyCastle.Utilities.Encoders;
 
 namespace PdfLib.Tests
 {
@@ -18,6 +18,8 @@ namespace PdfLib.Tests
                 .ToList();
         }
 
-        public static byte[] Bytes(string hex) => Convert.FromHexString(hex);
+        public static byte[] Bytes(string hex) => Hex.DecodeStrict(hex);
+
+        public static string ToHex(byte[] bytes) => Hex.ToHexString(bytes);
     }
 }
