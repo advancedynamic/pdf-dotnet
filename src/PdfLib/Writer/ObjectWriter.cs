@@ -128,8 +128,7 @@ namespace PdfLib.Writer
             }
             else
             {
-                var str = n.Value.ToString("0.######", CultureInfo.InvariantCulture);
-                Write(str);
+                Write(FormatReal(n.Value));
             }
         }
 
@@ -146,6 +145,23 @@ namespace PdfLib.Writer
             {
                 WriteLiteralString(s);
             }
+        }
+
+        /// <summary>Writes all digits of a number, without an exponent, which PDF does not know.</summary>
+        private static string FormatReal(double value)
+        {
+            var text = value.ToString("R", CultureInfo.InvariantCulture);
+            var at = text.IndexOf('E');
+            if (at < 0)
+                return text;
+            var exponent = int.Parse(text.Substring(at + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+            var sign = text[0] == '-' ? "-" : "";
+            var parts = text.Substring(sign.Length, at - sign.Length).Split('.');
+            var digits = parts[0] + (parts.Length > 1 ? parts[1] : "");
+            var point = parts[0].Length + exponent;
+            return sign + (point <= 0
+                ? "0." + new string('0', -point) + digits
+                : point >= digits.Length ? digits.PadRight(point, '0') + ".0" : digits.Substring(0, point) + "." + digits.Substring(point));
         }
 
         private void WriteLiteralString(PdfString s)
@@ -166,7 +182,8 @@ namespace PdfLib.Writer
                     default:
                         if (b < 32 || b > 126)
                         {
-                            Write($"\\{b:000}");
+                            // Escapes are octal.
+                            Write("\\" + Convert.ToString(b, 8).PadLeft(3, '0'));
                         }
                         else
                         {
@@ -233,8 +250,7 @@ namespace PdfLib.Writer
             Write("<<");
             foreach (var entry in dict)
             {
-                Write("/");
-                Write(entry.Key);
+                WriteName(PdfName.Create(entry.Key));
                 Write(" ");
                 WriteObject(entry.Value);
                 Write(" ");

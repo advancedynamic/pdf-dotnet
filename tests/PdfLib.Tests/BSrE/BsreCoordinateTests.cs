@@ -123,7 +123,7 @@ namespace PdfLib.Tests.BSrE
 
             var nik = "1234567890123452";  // Your valid NIK
             var reason = "Dokumen ditandatangani secara elektronik";
-            var linkQr = "http://sprint.ojk.go.id/?val=95AA8253-44E4-C5DB-8401-6D3D9CD00000";
+            var linkQr = "http://verify.example.invalid/?val=00000000-0000-0000-0000-000000000000";
             var useZeroBasedPage = true;  // API uses 0-based page indexing
 
             // Act
@@ -364,7 +364,7 @@ namespace PdfLib.Tests.BSrE
             _output.WriteLine("-".PadRight(40, '-'));
 
             string baseParams = $"tampilan=visible&page=0&image=false&tag_koordinat=%7B%7BQR_CODE%7D%7D&xAxis={coordinates.XAxis}";
-            string endParams = "&reason=Dokumen%20ditandatangani%20secara%20elektronik&linkQR=http://sprint.ojk.go.id/?val=95AA8253-44E4-C5DB-8401-6D3D9CD00000&nik=1234567890123452";
+            string endParams = "&reason=Dokumen%20ditandatangani%20secara%20elektronik&linkQR=http://verify.example.invalid/?val=00000000-0000-0000-0000-000000000000&nik=1234567890123452";
 
             _output.WriteLine("");
             _output.WriteLine("   TEST URL A (yAxis from top, text dimensions - closest to your working URL):");
