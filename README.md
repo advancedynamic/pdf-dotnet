@@ -191,6 +191,34 @@ PageSize.A4().Landscape();
 PageSize.Letter().Portrait();
 ```
 
+### Sign and Validate
+
+```csharp
+using PdfLib.Security;
+
+PdfSigner.FromPfxFile("certificate.pfx", "password")
+    .SetReason("Approval")
+    .SetFieldPosition(100, 100, 200, 50)
+    .Sign("contract.pdf", "signed.pdf");
+
+var results = new SignatureValidator("signed.pdf")
+    .AddTrustedRoot(rootCertificate)      // without a root, no signer is trusted
+    .ValidateAll();
+foreach (var result in results)
+    Console.WriteLine($"{result.SignerName}: valid={result.IsValid}, trusted={result.CertificateTrusted}");
+```
+
+Check both values, and that the list is not empty. `IsValid` means that the signature is intact and that
+nothing was added afterwards but further intact signatures and validation data. `CertificateTrusted` means that
+the certificate leads to one of the given roots. `LaterChanges` and `Errors` tell what is wrong.
+
+A further signature can have a visible appearance anywhere on a page, so look at who made each of them. A document
+timestamp is in the list as well: `IsTimestamp` is true, and it says nothing about who signed.
+
+Limits: revocation is not checked, and certificates of the operating system are not used. Signatures of encrypted
+documents, and of files with damaged cross-reference data, are never valid. A form that was filled after signing
+counts as changed, even if a certification allows it. Signing needs an RSA key and does not add timestamps.
+
 ## Supported Frameworks
 
 `AdvanceDynamic.Pdf` targets .NET Framework 4.5 and 4.8, .NET Standard 2.0, .NET 8 and .NET 10; the layout

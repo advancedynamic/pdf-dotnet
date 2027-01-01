@@ -1,26 +1,72 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
+using System.Linq;
 using System.Security.Cryptography.X509Certificates;
-#if !NO_BOUNCYCASTLE
-using Org.BouncyCastle.Cms;
-using Org.BouncyCastle.Security;
-#endif
-using PdfLib.Parser;
+using PdfLib.Exception;
 using PdfLib.Parser.Objects;
+#if !NO_BOUNCYCASTLE
+using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.Cms;
+using Org.BouncyCastle.Asn1.Ess;
+using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.Pkcs;
+using Org.BouncyCastle.Cms;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Pkix;
+using Org.BouncyCastle.Security;
+using Org.BouncyCastle.Tsp;
+using Org.BouncyCastle.Utilities;
+using Org.BouncyCastle.Utilities.Collections;
+using Org.BouncyCastle.X509;
+using Org.BouncyCastle.X509.Store;
+using PdfLib.Security.Validation;
+using BcX509Certificate = Org.BouncyCastle.X509.X509Certificate;
+using SecurityException = PdfLib.Exception.SecurityException;
+#endif
 
 namespace PdfLib.Security
 {
+    /// <summary>
+    /// What was appended to a file after a signature.
+    /// </summary>
+    public enum SignatureChanges
+    {
+        /// <summary>Nothing: the signature covers the whole file.</summary>
+        None,
+
+        /// <summary>Only data for the validation of signatures, such as certificates.</summary>
+        ValidationData,
+
+        /// <summary>Further signatures, also together with validation data. All of them are intact.</summary>
+        Signatures,
+
+        /// <summary>Anything that is not known to be harmless.</summary>
+        Other,
+    }
+
     /// <summary>
     /// Validation result for a PDF signature.
     /// </summary>
     public sealed class SignatureValidationResult
     {
         /// <summary>
-        /// Gets whether the signature is valid.
+        /// Gets the full name of the signature field.
+        /// </summary>
+        public string? FieldName { get; set; }
+
+        /// <summary>
+        /// Gets whether the signature is intact and nothing was added to the document afterwards but
+        /// further signatures and validation data. Says nothing about who signed: see
+        /// <see cref="CertificateTrusted"/>.
         /// </summary>
         public bool IsValid { get; set; }
+
+        /// <summary>
+        /// Gets whether the signed bytes match the signature value. The document can have been changed
+        /// by an update that the signature does not cover: see <see cref="LaterChanges"/>.
+        /// </summary>
+        public bool IsIntact { get; set; }
 
         /// <summary>
         /// Gets whether the document was modified after signing.
@@ -28,7 +74,24 @@ namespace PdfLib.Security
         public bool DocumentModified { get; set; }
 
         /// <summary>
-        /// Gets whether the certificate is trusted.
+        /// Gets whether the signature covers the file to the last byte.
+        /// </summary>
+        public bool CoversWholeDocument { get; set; }
+
+        /// <summary>
+        /// Gets what was appended to the file after this signature.
+        /// </summary>
+        public SignatureChanges LaterChanges { get; set; } = SignatureChanges.Other;
+
+        /// <summary>
+        /// Gets whether this is a document timestamp and not the signature of a person.
+        /// </summary>
+        public bool IsTimestamp { get; set; }
+
+        /// <summary>
+        /// Gets whether the certificate leads to one of the trusted roots given to
+        /// the validator and is meant for signatures. Always false without roots.
+        /// Revocation is not checked.
         /// </summary>
         public bool CertificateTrusted { get; set; }
 
@@ -38,9 +101,14 @@ namespace PdfLib.Security
         public bool CertificateExpired { get; set; }
 
         /// <summary>
-        /// Gets the signer name.
+        /// Gets the name in the certificate of the signer. Null if the signature is not intact.
         /// </summary>
         public string? SignerName { get; set; }
+
+        /// <summary>
+        /// Gets the name in the signature dictionary, which the signer chose freely.
+        /// </summary>
+        public string? ClaimedName { get; set; }
 
         /// <summary>
         /// Gets the signing reason.
@@ -80,25 +148,63 @@ namespace PdfLib.Security
     /// </summary>
     public sealed class SignatureValidator
     {
-        private readonly PdfParser _parser;
+        private const int MaxSignatures = 200;
+        private const int MaxCertificates = 50;
+        private const int MaxPathLength = 8;
+        private const int MinimumRsaBits = 1024;
+
+        private static readonly HashSet<string> SecureDigests = new HashSet<string>
+        {
+            NistObjectIdentifiers.IdSha256.Id, NistObjectIdentifiers.IdSha384.Id, NistObjectIdentifiers.IdSha512.Id,
+        };
+
+        /// <summary>Purposes of certificates for documents. Only matters for certificates that name any.</summary>
+        private static readonly HashSet<string> SigningPurposes = new HashSet<string>
+        {
+            "1.3.6.1.5.5.7.3.36", // document signing
+            "1.3.6.1.5.5.7.3.4", // e-mail protection
+            "2.5.29.37.0", // any
+            "1.2.840.113583.1.1.5", // Adobe authentic documents
+            "1.3.6.1.4.1.311.10.3.12", // Microsoft document signing
+        };
+
         private readonly byte[] _pdfData;
+        private readonly RevisionReader _reader;
+        private readonly RevisionComparer _comparer;
+        private readonly List<BcX509Certificate> _trustedRoots = new List<BcX509Certificate>();
+        private readonly Dictionary<int, SignatureCheck> _checks = new Dictionary<int, SignatureCheck>();
+        private List<FieldNode>? _fields;
+        private bool? _hasWrongEntry;
 
         /// <summary>
         /// Creates a signature validator for a PDF file.
         /// </summary>
-        public SignatureValidator(string path)
+        /// <exception cref="ParserException">The structure of the file is damaged.</exception>
+        public SignatureValidator(string path) : this(File.ReadAllBytes(path))
         {
-            _pdfData = File.ReadAllBytes(path);
-            _parser = PdfParser.FromBytes(_pdfData);
         }
 
         /// <summary>
         /// Creates a signature validator for PDF bytes.
         /// </summary>
+        /// <exception cref="ParserException">The structure of the file is damaged.</exception>
         public SignatureValidator(byte[] pdfData)
         {
-            _pdfData = pdfData;
-            _parser = PdfParser.FromBytes(pdfData);
+            _pdfData = pdfData ?? throw new ArgumentNullException(nameof(pdfData));
+            _reader = new RevisionReader(pdfData, pdfData.Length);
+            _comparer = new RevisionComparer(pdfData, _reader, IsIntact);
+        }
+
+        /// <summary>
+        /// Adds a certificate that ends a chain of trust: usually the root of a certification authority.
+        /// Without any, no signer is trusted. The certificates of the operating system are not used.
+        /// </summary>
+        public SignatureValidator AddTrustedRoot(X509Certificate2 certificate)
+        {
+            if (certificate == null)
+                throw new ArgumentNullException(nameof(certificate));
+            _trustedRoots.Add(new X509CertificateParser().ReadCertificate(certificate.RawData));
+            return this;
         }
 
         /// <summary>
@@ -106,72 +212,26 @@ namespace PdfLib.Security
         /// </summary>
         public bool HasSignatures()
         {
-            var acroForm = _parser.GetAcroForm();
-            if (acroForm == null)
-                return false;
-
-            var fields = acroForm.GetArray("Fields");
-            if (fields == null)
-                return false;
-
-            foreach (var fieldObj in fields)
-            {
-                var field = _parser.Resolve(fieldObj) as PdfDictionary;
-                if (field == null)
-                    continue;
-
-                if (field.GetName("FT") == "Sig" && field.Has("V"))
-                    return true;
-            }
-
-            return false;
+            return GetFields().Any(IsSigned);
         }
 
         /// <summary>
-        /// Gets all signature fields in the document.
+        /// Gets the full names of all signature fields in the document, also of empty ones.
         /// </summary>
         public List<string> GetSignatureFieldNames()
         {
-            var names = new List<string>();
-            var acroForm = _parser.GetAcroForm();
-            if (acroForm == null)
-                return names;
-
-            var fields = acroForm.GetArray("Fields");
-            if (fields == null)
-                return names;
-
-            foreach (var fieldObj in fields)
-            {
-                var field = _parser.Resolve(fieldObj) as PdfDictionary;
-                if (field == null)
-                    continue;
-
-                if (field.GetName("FT") == "Sig")
-                {
-                    var name = (field.Get("T") as PdfString)?.Text;
-                    if (name != null)
-                        names.Add(name);
-                }
-            }
-
-            return names;
+            return GetFields().Select(field => field.Name).ToList();
         }
 
         /// <summary>
-        /// Validates all signatures in the document.
+        /// Validates all signatures in the document. Empty signature fields are left out.
         /// </summary>
+        /// <returns>
+        /// One result for each signature. The list is empty if the document has none, so check that as well.
+        /// </returns>
         public List<SignatureValidationResult> ValidateAll()
         {
-            var results = new List<SignatureValidationResult>();
-            var fieldNames = GetSignatureFieldNames();
-
-            foreach (var name in fieldNames)
-            {
-                results.Add(Validate(name));
-            }
-
-            return results;
+            return GetFields().Where(IsSigned).Select(Validate).ToList();
         }
 
         /// <summary>
@@ -179,199 +239,389 @@ namespace PdfLib.Security
         /// </summary>
         public SignatureValidationResult Validate(string fieldName)
         {
-            var result = new SignatureValidationResult();
+            var fields = GetFields().Where(field => field.Name == fieldName).ToList();
+            if (fields.Count == 1)
+                return Validate(fields[0]);
 
+            var result = new SignatureValidationResult { FieldName = fieldName };
+            result.Errors.Add(fields.Count == 0
+                ? $"Signature field '{fieldName}' not found"
+                : $"The document has several signature fields with the name '{fieldName}'");
+            return result;
+        }
+
+        private List<FieldNode> GetFields()
+        {
+            return _fields ??= SignedForm.GetFields(_reader).Where(field => field.IsSignature).ToList();
+        }
+
+        private bool IsSigned(FieldNode field) => field.Dictionary.Has("V");
+
+        private bool IsIntact(PdfReference value)
+        {
+            return GetFields().FirstOrDefault(field => value.Equals(field.Dictionary.Get("V") as PdfReference)) is { } found &&
+                   GetCheck(found).Error == null;
+        }
+
+        private SignatureValidationResult Validate(FieldNode field)
+        {
+            var result = new SignatureValidationResult { FieldName = field.Name };
             try
             {
-                var sigField = FindSignatureField(fieldName);
-                if (sigField == null)
+                if (!IsSigned(field))
+                    throw new SecurityException("The signature field is empty");
+                if (_reader.GetDictionary(field.Dictionary.Get("V")) is { } signature)
                 {
-                    result.Errors.Add($"Signature field '{fieldName}' not found");
-                    return result;
+                    result.ClaimedName = _reader.GetText(signature.Get("Name"));
+                    result.Reason = _reader.GetText(signature.Get("Reason"));
+                    result.Location = _reader.GetText(signature.Get("Location"));
+                    if (_reader.GetText(signature.Get("M")) is { } date)
+                        result.SignDate = ParsePdfDate(date);
+                    result.IsTimestamp = _reader.GetName(signature.Get("SubFilter")) == "ETSI.RFC3161";
                 }
 
-                var sigValue = _parser.Resolve(sigField.Get("V")!) as PdfDictionary;
-                if (sigValue == null)
+                var check = GetCheck(field);
+                result.DocumentModified = check.IsDigestWrong;
+                if (check.Error != null)
+                    throw new SecurityException(check.Error);
+
+                result.IsIntact = true;
+                result.CoversWholeDocument = check.End == _pdfData.Length;
+                result.LaterChanges = _comparer.Compare(check.End);
+                result.DocumentModified = result.LaterChanges == SignatureChanges.Other;
+                if (result.DocumentModified)
                 {
-                    result.Errors.Add("Signature value not found");
-                    return result;
+                    result.Errors.Add(_comparer.IsIncomplete
+                        ? "The document is too large to check what was changed after this signature"
+                        : "The document was changed after this signature");
                 }
 
-                // Extract signature info
-                result.SignerName = (sigValue.Get("Name") as PdfString)?.Text;
-                result.Reason = (sigValue.Get("Reason") as PdfString)?.Text;
-                result.Location = (sigValue.Get("Location") as PdfString)?.Text;
+                var isForbidden = result.LaterChanges == SignatureChanges.Signatures && check.CertificationLevel == 1;
+                if (isForbidden)
+                    result.Errors.Add("The certification does not allow the later changes");
+                _hasWrongEntry ??= _reader.FindWrongEntry() != null;
+                if (_hasWrongEntry == true)
+                    result.Errors.Add("The cross-reference data of the document is damaged");
+                result.IsValid = !result.DocumentModified && !isForbidden && _hasWrongEntry == false;
 
-                var dateStr = (sigValue.Get("M") as PdfString)?.Text;
-                if (dateStr != null)
-                    result.SignDate = ParsePdfDate(dateStr);
-
-                // Get byte range and contents
-                var byteRange = sigValue.GetArray("ByteRange");
-                var contents = sigValue.Get("Contents") as PdfString;
-
-                if (byteRange == null || contents == null)
-                {
-                    result.Errors.Add("Invalid signature structure");
-                    return result;
-                }
-
-                // Extract the signed data
-                var signedData = ExtractSignedData(byteRange);
-                var signatureBytes = TrimPadding(contents.Bytes);
-
-                // Verify the PKCS#7 signature
-                var verificationResult = VerifyPkcs7Signature(signedData, signatureBytes);
-                result.IsValid = verificationResult.IsValid;
-                result.DocumentModified = verificationResult.DocumentModified;
-                result.CertificateTrusted = verificationResult.CertificateTrusted;
-                result.CertificateExpired = verificationResult.CertificateExpired;
-                result.Certificate = verificationResult.Certificate;
-                result.Errors.AddRange(verificationResult.Errors);
-                result.Warnings.AddRange(verificationResult.Warnings);
+                DescribeCertificate(result, check);
             }
             catch (System.Exception ex)
             {
-                result.Errors.Add($"Validation error: {ex.Message}");
+                // Files can be damaged in many ways. All of them mean that the signature is not valid.
+                result.IsValid = false;
+                result.Errors.Add(ex.Message);
             }
 
             return result;
         }
 
-        private PdfDictionary? FindSignatureField(string name)
+        private void DescribeCertificate(SignatureValidationResult result, SignatureCheck check)
         {
-            var acroForm = _parser.GetAcroForm();
-            if (acroForm == null)
-                return null;
+            var certificate = check.Certificate!;
+            result.Certificate = new CertificateInfo(new X509Certificate2(certificate.GetEncoded()));
+            result.SignerName = result.Certificate.GetDisplayName();
+            result.CertificateExpired = !result.Certificate.IsValid;
+            if (result.CertificateExpired)
+                result.Warnings.Add("The certificate is expired or not valid yet");
 
-            var fields = acroForm.GetArray("Fields");
-            if (fields == null)
-                return null;
+            var problem = FindTrustProblem(certificate, check.Certificates, result.IsTimestamp);
+            result.CertificateTrusted = problem == null;
+            if (problem != null)
+                result.Warnings.Add("The certificate is not trusted: " + problem);
+        }
 
-            foreach (var fieldObj in fields)
+        private SignatureCheck GetCheck(FieldNode field)
+        {
+            var number = (field.Dictionary.Get("V") as PdfReference)?.ObjectNumber ?? 0;
+            if (_checks.TryGetValue(number, out var known))
+                return known;
+            var check = new SignatureCheck();
+            try
             {
-                var field = _parser.Resolve(fieldObj) as PdfDictionary;
-                if (field == null)
+                if (_reader.IsEncrypted)
+                    throw new SecurityException("Signatures of encrypted documents cannot be validated");
+                if (GetFields().Count(IsSigned) > MaxSignatures)
+                    throw new SecurityException("The document has too many signatures");
+                if (number == 0)
+                    throw new SecurityException("The signature dictionary is not an indirect object");
+                if (GetFields().Count(other => (other.Dictionary.Get("V") as PdfReference)?.ObjectNumber == number) > 1)
+                    throw new SecurityException("Several fields use the same signature");
+                Verify(check, (PdfReference)field.Dictionary.Get("V")!);
+            }
+            catch (System.Exception ex)
+            {
+                check.Error = ex.Message;
+            }
+
+            return _checks[number] = check;
+        }
+
+        private void Verify(SignatureCheck check, PdfReference reference)
+        {
+            var signature = _reader.GetDictionary(reference) ?? throw new SecurityException("The signature dictionary is missing");
+            check.CertificationLevel = GetCertificationLevel(signature);
+            var (start, resume, end) = ReadByteRange(signature, reference);
+            check.End = end;
+            var content = new SignedRanges(_pdfData, start, resume, end);
+            var value = ReadContents(signature);
+
+            switch (_reader.GetName(signature.Get("SubFilter")))
+            {
+                case "ETSI.RFC3161":
+                    VerifyTimestamp(check, value, content);
+                    break;
+                case "adbe.pkcs7.detached":
+                    VerifySignature(check, value, content, false);
+                    break;
+                case "ETSI.CAdES.detached":
+                    VerifySignature(check, value, content, true);
+                    break;
+                default:
+                    throw new SecurityException("The format of the signature is not supported");
+            }
+        }
+
+        /// <summary>
+        /// Checks the shape of /ByteRange: everything up to a certain position is signed, except the value
+        /// of /Contents in this very dictionary.
+        /// </summary>
+        private (int Start, int Resume, int End) ReadByteRange(PdfDictionary signature, PdfReference reference)
+        {
+            var range = new List<int>();
+            foreach (var item in _reader.GetItems(signature.Get("ByteRange")))
+            {
+                if (!(item is PdfNumber number) || !number.IsInteger || number.Value < 0 || number.Value > _pdfData.Length)
+                    throw new SecurityException("The ByteRange does not match the file");
+                range.Add((int)number.Value);
+            }
+
+            if (range.Count != 4)
+                throw new SecurityException("The ByteRange does not have four numbers");
+
+            int start = range[1], resume = range[2], rest = range[3];
+            if (range[0] != 0 || start < 1 || resume < start + 2L || rest < 1 || rest > _pdfData.Length - resume)
+                throw new SecurityException("The ByteRange does not match the file");
+
+            // The gap has to be one hexadecimal string with its delimiters.
+            if (_pdfData[start] != '<' || _pdfData[resume - 1] != '>')
+                throw new SecurityException("The ByteRange leaves out more than the signature value");
+            for (var i = start + 1; i < resume - 1; i++)
+            {
+                var b = _pdfData[i];
+                if (!((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')))
+                    throw new SecurityException("The ByteRange leaves out more than the signature value");
+            }
+
+            var entry = _reader.Entries[reference.ObjectNumber];
+            if (entry.Kind != EntryKind.InUse || entry.Position >= start)
+                throw new SecurityException("The ByteRange belongs to another signature");
+
+            // Put a marker into the gap and read the object again: it has to come back as /Contents.
+            var marker = Guid.NewGuid().ToString("N");
+            var copy = RevisionReader.ReadWithMarker(_pdfData, entry.Position, reference.ObjectNumber, start, resume, marker);
+            if (!(copy?.Get("Contents") is PdfString value) || value.Value != marker)
+                throw new SecurityException("The ByteRange leaves out something else than the signature value");
+
+            return (start, resume, resume + rest);
+        }
+
+        /// <summary>Gets the signature value without the padding.</summary>
+        private byte[] ReadContents(PdfDictionary signature)
+        {
+            if (!(_reader.Resolve(signature.Get("Contents")) is PdfString text))
+                throw new SecurityException("The signature value is missing");
+
+            var bytes = text.Bytes;
+            var total = Asn1Scanner.GetLength(bytes);
+            for (var i = total; i < bytes.Length; i++)
+            {
+                if (bytes[i] != 0)
+                    throw new SecurityException("There is unexpected data after the signature value");
+            }
+
+            var result = new byte[total];
+            Buffer.BlockCopy(bytes, 0, result, 0, total);
+            return result;
+        }
+
+        private static void VerifySignature(SignatureCheck check, byte[] value, SignedRanges content, bool isCades)
+        {
+            var cms = new CmsSignedData(content, value);
+            if (Org.BouncyCastle.Asn1.Cms.SignedData.GetInstance(cms.ContentInfo.Content).EncapContentInfo.Content != null)
+                throw new SecurityException("The signature is for embedded data, not for the document");
+
+            var signer = ReadSigner(check, cms);
+            CheckAlgorithms(signer, check.Certificate!);
+            var type = GetSignedAttribute(signer, CmsAttributes.ContentType);
+            if (!CmsObjectIdentifiers.Data.Equals(type))
+                throw new SecurityException("The signature is for another type of content");
+            CheckDigest(check, signer, content);
+            CheckSigningCertificate(signer, check.Certificate!, isCades);
+
+            // With the key and not with the certificate, which would bring in the time that the signer claims.
+            if (!signer.Verify(check.Certificate!.GetPublicKey()))
+                throw new SecurityException("The signature value is wrong");
+        }
+
+        private static void VerifyTimestamp(SignatureCheck check, byte[] value, SignedRanges content)
+        {
+            var cms = new CmsSignedData(value);
+            CheckAlgorithms(ReadSigner(check, cms), check.Certificate!);
+            var token = new TimeStampToken(cms);
+            var imprint = token.TimeStampInfo.MessageImprintAlgOid;
+            if (!SecureDigests.Contains(imprint))
+                throw new SecurityException("The digest algorithm of the timestamp is not accepted");
+            if (!Arrays.FixedTimeEquals(content.GetDigest(imprint), token.TimeStampInfo.GetMessageImprintDigest()))
+            {
+                check.IsDigestWrong = true;
+                throw new SecurityException("The document does not match the digest in the timestamp");
+            }
+
+            // Also checks the purpose of the certificate and that it was valid at the time.
+            token.Validate(check.Certificate!);
+        }
+
+        private static SignerInformation ReadSigner(SignatureCheck check, CmsSignedData cms)
+        {
+            var signers = cms.GetSignerInfos().GetSigners();
+            if (signers.Count != 1)
+                throw new SecurityException("The signature value does not have exactly one signer");
+            var signer = signers.First();
+            var store = cms.GetCertificates();
+            check.Certificate = store.EnumerateMatches(signer.SignerID).FirstOrDefault()
+                ?? throw new SecurityException("The certificate of the signer is missing");
+            check.Certificates = store.EnumerateMatches(null).Take(MaxCertificates).ToList();
+            return signer;
+        }
+
+        private static void CheckAlgorithms(SignerInformation signer, BcX509Certificate certificate)
+        {
+            if (!SecureDigests.Contains(signer.DigestAlgOid))
+                throw new SecurityException("The digest algorithm of the signature is not accepted");
+            if (signer.EncryptionAlgOid == PkcsObjectIdentifiers.IdRsassaPss.Id)
+            {
+                var parameters = RsassaPssParameters.GetInstance(signer.EncryptionAlgParams);
+                if (parameters.HashAlgorithm.Algorithm.Id != signer.DigestAlgOid)
+                    throw new SecurityException("The signature uses two different digest algorithms");
+            }
+
+            switch (certificate.GetPublicKey())
+            {
+                case RsaKeyParameters rsa when rsa.Modulus.BitLength >= MinimumRsaBits:
+                case ECPublicKeyParameters _:
+                    return;
+                default:
+                    throw new SecurityException("The key of the signer is too short or not supported");
+            }
+        }
+
+        private static void CheckDigest(SignatureCheck check, SignerInformation signer, SignedRanges content)
+        {
+            if (!(GetSignedAttribute(signer, CmsAttributes.MessageDigest) is Asn1OctetString digest))
+                throw new SecurityException("The signature has no digest of the document");
+            if (Arrays.FixedTimeEquals(content.GetDigest(signer.DigestAlgOid), digest.GetOctets()))
+                return;
+            check.IsDigestWrong = true;
+            throw new SecurityException("The document does not match the signed digest: it was modified");
+        }
+
+        /// <summary>Gets the only value of an attribute, which must not be present twice.</summary>
+        private static Asn1Encodable? GetSignedAttribute(SignerInformation signer, DerObjectIdentifier type)
+        {
+            var attributes = signer.SignedAttributes?.GetAll(type);
+            if (attributes == null || attributes.Count == 0)
+                return null;
+            if (attributes.Count > 1 || !(attributes[0] is Org.BouncyCastle.Asn1.Cms.Attribute attribute) || attribute.AttrValues.Count != 1)
+                throw new SecurityException("An attribute of the signature is not unique");
+            return attribute.AttrValues[0];
+        }
+
+        private static void CheckSigningCertificate(SignerInformation signer, BcX509Certificate certificate, bool isRequired)
+        {
+            var encoded = certificate.GetEncoded();
+            byte[] expected, actual;
+            if (GetSignedAttribute(signer, PkcsObjectIdentifiers.IdAASigningCertificateV2) is { } second)
+            {
+                var identifier = SigningCertificateV2.GetInstance(second).GetCerts().First();
+                if (!SecureDigests.Contains(identifier.HashAlgorithm.Algorithm.Id))
+                    throw new SecurityException("The digest algorithm of the signature is not accepted");
+                expected = identifier.GetCertHash();
+                actual = DigestUtilities.CalculateDigest(identifier.HashAlgorithm.Algorithm.Id, encoded);
+            }
+            else if (GetSignedAttribute(signer, PkcsObjectIdentifiers.IdAASigningCertificate) is { } first)
+            {
+                expected = SigningCertificate.GetInstance(first).GetCerts().First().GetCertHash();
+                actual = DigestUtilities.CalculateDigest("SHA-1", encoded);
+            }
+            else if (isRequired)
+            {
+                throw new SecurityException("The signature does not name the certificate of the signer");
+            }
+            else
+            {
+                return;
+            }
+
+            if (!Arrays.FixedTimeEquals(expected, actual))
+                throw new SecurityException("The signature was made with another certificate");
+        }
+
+        private int GetCertificationLevel(PdfDictionary signature)
+        {
+            foreach (var item in _reader.GetItems(signature.Get("Reference")))
+            {
+                var reference = _reader.GetDictionary(item);
+                if (_reader.GetName(reference?.Get("TransformMethod")) != "DocMDP")
                     continue;
-
-                var fieldName = (field.Get("T") as PdfString)?.Text;
-                if (fieldName == name && field.GetName("FT") == "Sig")
-                    return field;
+                var level = _reader.Resolve(_reader.GetDictionary(reference!.Get("TransformParams"))?.Get("P")) as PdfNumber;
+                return level != null && (level.Value == 1 || level.Value == 3) ? (int)level.Value : 2;
             }
 
-            return null;
+            return 0;
         }
 
-        /// <summary>Drops the zero padding after the DER encoded signature.</summary>
-        private static byte[] TrimPadding(byte[] bytes)
+        /// <returns>Null if the certificate is trusted.</returns>
+        private string? FindTrustProblem(BcX509Certificate certificate, List<BcX509Certificate> others, bool isTimestamp)
         {
-            if (bytes.Length < 2 || bytes[0] != 0x30 || (bytes[1] & 0x80) == 0 || (bytes[1] & 0x7F) > 3) return bytes;
-            var count = bytes[1] & 0x7F;
-            if (count == 0 || bytes.Length < 2 + count) return bytes;
-            var length = 0;
-            for (var i = 0; i < count; i++)
-                length = (length << 8) | bytes[2 + i];
-            var total = 2 + count + length;
-            if (total >= bytes.Length) return bytes;
-            var trimmed = new byte[total];
-            Array.Copy(bytes, trimmed, total);
-            return trimmed;
-        }
+            if (_trustedRoots.Count == 0)
+                return "no trusted roots were given";
 
-        private byte[] ExtractSignedData(PdfArray byteRange)
-        {
-            var ranges = byteRange.ToDoubleArray();
-            if (ranges.Length != 4)
-                throw new Exception.SecurityException("Invalid ByteRange array");
+            if (!isTimestamp)
+            {
+                // The first two bits: digital signature and non-repudiation.
+                var usage = certificate.GetKeyUsage();
+                var purposes = certificate.GetExtendedKeyUsage();
+                if ((usage != null && !usage[0] && !usage[1]) ||
+                    (purposes != null && !purposes.Any(purpose => SigningPurposes.Contains(purpose.Id))))
+                    return "it is not meant for signatures of documents";
+            }
 
-            var offset1 = (int)ranges[0];
-            var length1 = (int)ranges[1];
-            var offset2 = (int)ranges[2];
-            var length2 = (int)ranges[3];
-
-            var signedData = new byte[length1 + length2];
-            Array.Copy(_pdfData, offset1, signedData, 0, length1);
-            Array.Copy(_pdfData, offset2, signedData, length1, length2);
-
-            return signedData;
-        }
-
-        private SignatureValidationResult VerifyPkcs7Signature(byte[] signedData, byte[] signatureBytes)
-        {
-            var result = new SignatureValidationResult();
+            var now = DateTime.UtcNow;
+            if (!certificate.IsValid(now))
+                return "it is expired or not valid yet";
+            if (_trustedRoots.Any(certificate.Equals))
+                return null;
 
             try
             {
-                // Parse the CMS signed data using BouncyCastle
-                var cmsSignedData = new CmsSignedData(new CmsProcessableByteArray(signedData), signatureBytes);
-                var signerInfos = cmsSignedData.GetSignerInfos();
-                var signers = signerInfos.GetSigners();
-
-                foreach (SignerInformation signer in signers)
+                var anchors = new HashSet<TrustAnchor>(_trustedRoots.Where(root => root.IsValid(now))
+                    .Select(root => new TrustAnchor(root, null)));
+                if (anchors.Count == 0)
+                    return "the trusted roots are expired";
+                var parameters = new PkixBuilderParameters(anchors, new X509CertStoreSelector { Certificate = certificate })
                 {
-                    // Get the signer's certificate
-                    var certStore = cmsSignedData.GetCertificates();
-                    var certCollection = certStore.EnumerateMatches(signer.SignerID);
-
-                    foreach (Org.BouncyCastle.X509.X509Certificate bcCert in certCollection)
-                    {
-                        try
-                        {
-                            // Verify signature
-                            if (signer.Verify(bcCert))
-                            {
-                                result.IsValid = true;
-                            }
-                            else
-                            {
-                                result.IsValid = false;
-                                result.DocumentModified = true;
-                                result.Errors.Add("Document has been modified after signing");
-                            }
-
-                            // Convert to .NET certificate for additional checks
-                            var certBytes = bcCert.GetEncoded();
-                            var netCert = new X509Certificate2(certBytes);
-                            result.Certificate = new CertificateInfo(netCert);
-                            result.SignerName = result.Certificate.GetDisplayName();
-
-                            // Check certificate validity
-                            result.CertificateExpired = !result.Certificate.IsValid;
-                            if (result.CertificateExpired)
-                                result.Warnings.Add("Certificate has expired");
-
-                            // Check trust
-                            result.CertificateTrusted = VerifyCertificateChain(netCert);
-                            if (!result.CertificateTrusted)
-                                result.Warnings.Add("Certificate is not trusted");
-
-                            break;
-                        }
-                        catch (System.Exception ex)
-                        {
-                            result.IsValid = false;
-                            result.Errors.Add($"Signature verification failed: {ex.Message}");
-                        }
-                    }
-                    break; // Only process first signer
-                }
+                    IsRevocationEnabled = false,
+                    MaxPathLength = MaxPathLength,
+                    Date = now,
+                };
+                parameters.AddStoreCert(CollectionUtilities.CreateStore(others));
+                new PkixCertPathBuilder().Build(parameters);
+                return null;
             }
-            catch (System.Exception ex)
+            catch (System.Exception)
             {
-                result.Errors.Add($"Failed to verify signature: {ex.Message}");
-            }
-
-            return result;
-        }
-
-        private static bool VerifyCertificateChain(X509Certificate2 cert)
-        {
-            using (var chain = new X509Chain())
-            {
-                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
-
-                return chain.Build(cert);
+                return "it does not lead to a trusted root";
             }
         }
 
@@ -396,6 +646,55 @@ namespace PdfLib.Security
             catch
             {
                 return null;
+            }
+        }
+
+        /// <summary>What does not depend on later changes of the document.</summary>
+        private sealed class SignatureCheck
+        {
+            public string? Error { get; set; }
+
+            public bool IsDigestWrong { get; set; }
+
+            /// <summary>End of the signed part of the file.</summary>
+            public int End { get; set; }
+
+            /// <summary>0, or the DocMDP level 1 to 3.</summary>
+            public int CertificationLevel { get; set; }
+
+            public BcX509Certificate? Certificate { get; set; }
+
+            public List<BcX509Certificate> Certificates { get; set; } = new List<BcX509Certificate>();
+        }
+
+        /// <summary>The signed part of a file, without a copy of it.</summary>
+        private sealed class SignedRanges : CmsProcessable
+        {
+            private readonly byte[] _data;
+            private readonly int _start;
+            private readonly int _resume;
+            private readonly int _end;
+
+            public SignedRanges(byte[] data, int start, int resume, int end)
+            {
+                _data = data;
+                _start = start;
+                _resume = resume;
+                _end = end;
+            }
+
+            public void Write(Stream outStream)
+            {
+                outStream.Write(_data, 0, _start);
+                outStream.Write(_data, _resume, _end - _resume);
+            }
+
+            public byte[] GetDigest(string algorithm)
+            {
+                var digest = DigestUtilities.GetDigest(algorithm);
+                digest.BlockUpdate(_data, 0, _start);
+                digest.BlockUpdate(_data, _resume, _end - _resume);
+                return DigestUtilities.DoFinal(digest);
             }
         }
     }

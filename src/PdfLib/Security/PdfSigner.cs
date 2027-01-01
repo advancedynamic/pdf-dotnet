@@ -28,8 +28,6 @@ namespace PdfLib.Security
         private string? _location;
         private string? _contactInfo;
         private DateTime? _signDate;
-        private bool _embedTimestamp;
-        private string? _timestampUrl;
 
         /// <summary>
         /// Gets the certificate info.
@@ -117,13 +115,12 @@ namespace PdfLib.Security
         }
 
         /// <summary>
-        /// Enables timestamp embedding.
+        /// Timestamps are not supported yet.
         /// </summary>
+        /// <exception cref="NotSupportedException">Always, so that nobody relies on a timestamp that is not there.</exception>
         public PdfSigner SetTimestampUrl(string url)
         {
-            _embedTimestamp = true;
-            _timestampUrl = url;
-            return this;
+            throw new NotSupportedException("Timestamps in signatures are not supported yet.");
         }
 
         /// <summary>
@@ -150,7 +147,7 @@ namespace PdfLib.Security
                 throw new Exception.SecurityException("The document has no usable startxref.");
             var classicXref = latin1.GetString(pdfBytes, (int)previousXref, 4) == "xref";
             var trailer = new XrefParser(pdfBytes).Parse();
-            if (trailer.Encrypt != null)
+            if (trailer.Trailer.Has("Encrypt"))
                 throw new Exception.SecurityException("Encrypted documents cannot be signed.");
 
             _signatureField.SignerName = CertificateInfo.GetDisplayName();
@@ -403,6 +400,7 @@ namespace PdfLib.Security
             // Add signer
             generator.AddSignerInfoGenerator(
                 new Org.BouncyCastle.Cms.SignerInfoGeneratorBuilder()
+                    .WithSignedAttributeGenerator(new DefaultSignedAttributeTableGenerator(CreateSignedAttributes(bcCert)))
                     .Build(
                         new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHRSA", bcPrivateKey),
                         bcCert
@@ -417,7 +415,22 @@ namespace PdfLib.Security
             var cmsData = new CmsProcessableByteArray(dataToSign);
             var signedData = generator.Generate(cmsData, false); // Detached
 
-            return signedData.GetEncoded();
+            // PDF asks for DER. The default of BouncyCastle has indefinite lengths, which some readers refuse.
+            return signedData.GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der);
+        }
+
+        /// <summary>
+        /// Names the certificate in the signed data. Without it, the certificate next to the signature
+        /// could be replaced by another one with the same key.
+        /// </summary>
+        private static Org.BouncyCastle.Asn1.Cms.AttributeTable CreateSignedAttributes(BcX509Certificate certificate)
+        {
+            var hash = DigestUtilities.CalculateDigest("SHA-256", certificate.GetEncoded());
+            var type = Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.IdAASigningCertificateV2;
+            var value = new Org.BouncyCastle.Asn1.Ess.SigningCertificateV2(new Org.BouncyCastle.Asn1.Ess.EssCertIDv2(hash));
+            return new Org.BouncyCastle.Asn1.Cms.AttributeTable(
+                new Org.BouncyCastle.Asn1.Asn1EncodableVector(
+                    new Org.BouncyCastle.Asn1.Cms.Attribute(type, new Org.BouncyCastle.Asn1.DerSet(value))));
         }
 
         /// <summary>
