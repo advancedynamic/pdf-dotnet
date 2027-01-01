@@ -302,6 +302,31 @@ Damaged files are repaired when they are read or rewritten, but not when they ar
 links, annotations, bookmarks, form fields and layers. A form field whose name is taken already gets a number, such as
 `name_2`.
 
+### Extract Text and Tables
+
+```csharp
+using PdfLib.Extraction;
+
+var extractor = TextExtractor.FromFile("invoice.pdf"); // A password can be the second argument.
+string text = extractor.ExtractText(0);                // Pages start at 0.
+
+foreach (var run in extractor.ExtractPositionedText(0))
+    Console.WriteLine($"{run.X}, {run.Y}: {run.Text} ({run.FontName}, {run.FontSize} pt)");
+
+foreach (var block in extractor.ExtractBlocks(0))
+{
+    if (block is TextTable table)
+        Console.WriteLine($"{table.RowCount} rows, first cell: {table.GetCellText(0, 0)}");
+    else
+        Console.WriteLine(block.GetText());
+}
+```
+
+The columns of an article are read one after the other, and tables are recognized from the positions of their cells.
+`U+FFFD` stands for characters that the document does not identify. Fonts with Chinese, Japanese or Korean character
+collections need a ToUnicode map or a Unicode encoding; otherwise a `ParserException` says so. Text in images is not
+recognized.
+
 ### Change, Protect and Open Documents
 
 `Stamper`, `Cropper`, `Rotator`, `PlaceholderReplacer` and `Optimizer` keep everything else in a document, such as
