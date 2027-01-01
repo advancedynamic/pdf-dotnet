@@ -20,17 +20,17 @@ namespace PdfLib.Html
         /// <param name="top">Upper edge.</param>
         /// <param name="width">Width.</param>
         /// <param name="background">Color of the area.</param>
-        /// <param name="borders">Width and color by side.</param>
+        /// <param name="borders">Width, color and "dashed" or "dotted" by side.</param>
         /// <param name="radii">Radius of the corners from the upper left, clockwise, and whether it is a part of the size.</param>
         public BoxDecoration(double x, double top, double width, Rgba? background,
-            Dictionary<Side, (double Width, Rgba Color)>? borders = null, (double Radius, bool IsPart)[]? radii = null)
+            Dictionary<Side, (double Width, Rgba Color, string? Dash)>? borders = null, (double Radius, bool IsPart)[]? radii = null)
         {
             X = x;
             Top = top;
             Bottom = top;
             Width = width;
             Background = background;
-            Borders = borders ?? new Dictionary<Side, (double, Rgba)>();
+            Borders = borders ?? new Dictionary<Side, (double, Rgba, string?)>();
             Radii = radii ?? Array.Empty<(double, bool)>();
         }
 
@@ -44,7 +44,7 @@ namespace PdfLib.Html
 
         public Rgba? Background { get; }
 
-        public Dictionary<Side, (double Width, Rgba Color)> Borders { get; }
+        public Dictionary<Side, (double Width, Rgba Color, string? Dash)> Borders { get; }
 
         public (double Radius, bool IsPart)[] Radii { get; }
 
@@ -55,6 +55,9 @@ namespace PdfLib.Html
 
         /// <summary>Gets the width of the borders that the box next to this one draws.</summary>
         public Dictionary<Side, double> Shared { get; } = new Dictionary<Side, double>();
+
+        /// <summary>Gets or sets whether the dashes of borders in the same place have to match, as in a table.</summary>
+        public bool AlignsDashes { get; set; }
 
         /// <summary>Gets the radii for a height, small enough to fit. The result is empty without round corners.</summary>
         public double[] GetRadii(double height)

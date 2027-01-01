@@ -62,6 +62,9 @@ namespace PdfLib.Html
         /// <summary>Gets or sets whether spaces at the start of a line are kept.</summary>
         public bool Preserve { get; set; }
 
+        /// <summary>Gets or sets whether lines should not end inside of the text.</summary>
+        public bool IsUnbroken { get; set; }
+
         public Image? Image { get; set; }
 
         /// <summary>Gets or sets the width of the image.</summary>

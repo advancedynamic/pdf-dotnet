@@ -29,7 +29,7 @@ namespace PdfLib.Html
 
         private void LayoutTable(
             HtmlElement element, TableGrid grid, ComputedStyle style, double x, double width, Rgba? background,
-            Dictionary<Side, (double Width, Rgba Color)> borders, (double, bool)[] radii)
+            Dictionary<Side, (double Width, Rgba Color, string? Dash)> borders, (double, bool)[] radii)
         {
             if (++_tableDepth > MaxNestedTables)
                 throw new ConversionException("More than " + MaxNestedTables + " tables are nested");
@@ -55,7 +55,7 @@ namespace PdfLib.Html
 
             // Borders are drawn on the edge of a box. Separate ones belong inside of it.
             var isSeparate = grid.IsSeparate;
-            double GetInset(Dictionary<Side, (double Width, Rgba Color)> sides, Side side) => isSeparate ? GetWidth(sides, side) / 2 : 0;
+            double GetInset(Dictionary<Side, (double Width, Rgba Color, string? Dash)> sides, Side side) => isSeparate ? GetWidth(sides, side) / 2 : 0;
             if (!isSeparate)
                 borders = RemoveCoveredBorders(borders, grid);
             var start = _y;
@@ -66,7 +66,7 @@ namespace PdfLib.Html
                 var tableWidth = offsets[columns.Count] + grid.Right * scale;
                 box = new BoxDecoration(x + inset, start + GetInset(borders, Side.Top),
                     Math.Max(0, tableWidth - inset - GetInset(borders, Side.Right)), background, borders,
-                    isSeparate ? radii : null);
+                    isSeparate ? radii : null) { AlignsDashes = !isSeparate };
                 _canvas.AddDecoration(box);
             }
             _y += grid.Top + grid.VerticalSpacing;
@@ -124,6 +124,12 @@ namespace PdfLib.Html
                         var free = bottom - cell.ContentBottom;
                         if (free > 0 && cell.Align != "top")
                             _canvas.Shift(cell.From, cell.To, cell.Align == "middle" ? free / 2 : free);
+                        if (cell.Absolute?.Count > 0)
+                        {
+                            _absolute.Add(cell.Absolute);
+                            PlaceAbsoluteElements(cell.X, cell.Top, cell.Width, bottom - cell.Top);
+                            _absolute.RemoveAt(_absolute.Count - 1);
+                        }
                     }
                 }
 
@@ -157,7 +163,7 @@ namespace PdfLib.Html
 
             var inset = GetInset(Side.Left);
             var decoration = new BoxDecoration(x + inset, top + GetInset(Side.Top),
-                Math.Max(0, width - inset - GetInset(Side.Right)), cell.Background, borders, isSeparate ? cell.Radii : null);
+                Math.Max(0, width - inset - GetInset(Side.Right)), cell.Background, borders, isSeparate ? cell.Radii : null) { AlignsDashes = !isSeparate };
             foreach (var side in shared)
                 decoration.Shared[side.Key] = side.Value;
             _canvas.AddDecoration(decoration);
@@ -168,10 +174,25 @@ namespace PdfLib.Html
             var from = _canvas.End;
             var left = Math.Min(cell.Padding[(int)Side.Left], width / 4);
             var right = Math.Min(cell.Padding[(int)Side.Right], width / 4);
+            var (floats, outerPlace) = (_floats, _outerPlace);
+            _floats = new FloatArea();
+            var absolute = cell.IsPositioned ? new List<Positioned>() : null;
+            if (absolute != null)
+            {
+                _absolute.Add(absolute);
+                _outerPlace = null;
+            }
             LayoutChildren(cell.Children, cell.Style, x + left, width - left - right);
+            ClearFloats("both");
+            (_floats, _outerPlace) = (floats, outerPlace);
+            if (absolute != null)
+                _absolute.RemoveAt(_absolute.Count - 1);
             var contentBottom = Math.Max(_y, top + cell.Padding[(int)Side.Top] + cell.Style.FontSize) + cell.Padding[(int)Side.Bottom];
 
-            return new OpenCell(contentBottom, cell.Align, decoration, from, _canvas.End);
+            return new OpenCell(contentBottom, cell.Align, decoration, from, _canvas.End)
+            {
+                Absolute = absolute, X = x, Top = top, Width = width,
+            };
         }
 
         /// <summary>
@@ -379,6 +400,7 @@ namespace PdfLib.Html
                     {
                         Column = column,
                         Columns = columns,
+                        IsPositioned = GetLower(css, "position") == "relative",
                         Rows = rowspan,
                         Background = Rgba.Over(Rgba.Parse(Get(css, "background-color")), rowBackground),
                         Borders = borders,
@@ -416,7 +438,7 @@ namespace PdfLib.Html
         /// <param name="tablePadding">Value of the attribute cellpadding.</param>
         /// <param name="borders">Borders that are inside of the cell.</param>
         private double[] GetCellPadding(HtmlElement? element, Dictionary<string, string> css, ComputedStyle style, string? tablePadding,
-            Dictionary<Side, (double Width, Rgba Color)>? borders)
+            Dictionary<Side, (double Width, Rgba Color, string? Dash)>? borders)
         {
             var padding = new double[4];
             _defaultStyles.TryGetValue(element?.Tag ?? "", out var defaults);
@@ -489,12 +511,12 @@ namespace PdfLib.Html
             return places;
         }
 
-        private static bool IsTransparent(Dictionary<Side, (double Width, Rgba Color)> borders, Side side) =>
+        private static bool IsTransparent(Dictionary<Side, (double Width, Rgba Color, string? Dash)> borders, Side side) =>
             borders.TryGetValue(side, out var border) && border.Color.Alpha < 1;
 
         /// <summary>Removes transparent borders of a table where all cells along them have their own.</summary>
-        private static Dictionary<Side, (double Width, Rgba Color)> RemoveCoveredBorders(
-            Dictionary<Side, (double Width, Rgba Color)> borders, TableGrid grid)
+        private static Dictionary<Side, (double Width, Rgba Color, string? Dash)> RemoveCoveredBorders(
+            Dictionary<Side, (double Width, Rgba Color, string? Dash)> borders, TableGrid grid)
         {
             if (!Sides.Any(side => IsTransparent(borders, side)))
                 return borders;
@@ -725,7 +747,7 @@ namespace PdfLib.Html
 
             public Rgba? Background { get; set; }
 
-            public Dictionary<Side, (double Width, Rgba Color)> Borders { get; set; } = new Dictionary<Side, (double, Rgba)>();
+            public Dictionary<Side, (double Width, Rgba Color, string? Dash)> Borders { get; set; } = new Dictionary<Side, (double, Rgba, string?)>();
 
             public (double Radius, bool IsPart)[] Radii { get; set; } = Array.Empty<(double, bool)>();
 
@@ -737,6 +759,9 @@ namespace PdfLib.Html
             public string Width { get; set; } = "";
 
             public double Height { get; set; }
+
+            /// <summary>Gets or sets whether elements with "position: absolute" refer to the cell.</summary>
+            public bool IsPositioned { get; set; }
         }
 
         /// <summary>A cell whose height is not known yet.</summary>
@@ -760,6 +785,14 @@ namespace PdfLib.Html
             public Canvas.Mark From { get; }
 
             public Canvas.Mark To { get; }
+
+            public List<Positioned>? Absolute { get; set; }
+
+            public double X { get; set; }
+
+            public double Top { get; set; }
+
+            public double Width { get; set; }
         }
 
         /// <summary>A row before its cells have a place. It has no element if the document lacks it.</summary>

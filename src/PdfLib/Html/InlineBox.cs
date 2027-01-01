@@ -10,8 +10,9 @@ namespace PdfLib.Html
         /// <param name="align">Value of vertical-align.</param>
         /// <param name="canvas">Content, null if the box is only measured.</param>
         /// <param name="isText">Whether the line is only as high as its text.</param>
+        /// <param name="floatSide">Side of the lines on which the box stands, "left" or "right", null if it is a part of a line.</param>
         public InlineBox(double minimumWidth, double width, double height = 0, double ascent = 0, string align = "baseline",
-            Canvas? canvas = null, bool isText = false)
+            Canvas? canvas = null, bool isText = false, string? floatSide = null)
         {
             MinimumWidth = minimumWidth;
             Width = width;
@@ -20,6 +21,7 @@ namespace PdfLib.Html
             Align = align;
             Canvas = canvas;
             IsText = isText;
+            FloatSide = floatSide;
         }
 
         public double MinimumWidth { get; }
@@ -35,5 +37,7 @@ namespace PdfLib.Html
         public Canvas? Canvas { get; }
 
         public bool IsText { get; }
+
+        public string? FloatSide { get; }
     }
 }

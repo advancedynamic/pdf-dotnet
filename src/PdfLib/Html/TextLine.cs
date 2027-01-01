@@ -24,6 +24,15 @@ namespace PdfLib.Html
         /// <summary>Gets or sets the distance from the baseline to the bottom.</summary>
         public double Descent { get; set; }
 
+        /// <summary>Gets or sets the distance from the left, if there are floats.</summary>
+        public double Shift { get; set; }
+
+        /// <summary>Gets or sets the width that is available for the line, or null if it is the whole width.</summary>
+        public double? Room { get; set; }
+
+        /// <summary>Gets or sets the free space above the line.</summary>
+        public double Gap { get; set; }
+
         public double Height => Ascent + Descent;
 
         public string Text => string.Concat(Segments.Select(segment => segment.Text));

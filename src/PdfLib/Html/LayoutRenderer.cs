@@ -102,6 +102,19 @@ namespace PdfLib.Html
 
         private static void DrawRectangle(ContentStream stream, LayoutElement element)
         {
+            if (element.Dash != null)
+            {
+                stream.SaveState();
+                if (element.LineWidth == null)
+                {
+                    DrawDashes(stream, element);
+                    stream.RestoreState();
+                    return;
+                }
+                // The corners are a little shorter than the sides that they replace.
+                var length = 2 * (element.Width + element.Height) - 1.72 * element.Radii.Sum() / 2;
+                SetDashes(stream, element.Dash == "dotted", element.LineWidth.Value, Math.Max(0, length), true, null);
+            }
             if (element.LineWidth is double lineWidth)
                 stream.SetStrokeColor(element.Color.ToRgbColor()).SetLineWidth(lineWidth);
             else
@@ -116,6 +129,56 @@ namespace PdfLib.Html
                 stream.Stroke();
             else
                 stream.Fill();
+            if (element.Dash != null)
+                stream.RestoreState();
+        }
+
+        /// <summary>Draws a side of a border as a dashed or dotted line through the middle of its area.</summary>
+        private static void DrawDashes(ContentStream stream, LayoutElement element)
+        {
+            var (size, length) = element.IsVertical ? (element.Width, element.Height) : (element.Height, element.Width);
+            if (size <= 0 || length <= 0)
+                return;
+
+            var isDotted = element.Dash == "dotted";
+            // Round dots reach over the ends of their line.
+            var inset = isDotted ? Math.Min(size, length) / 2 : 0;
+            var start = (element.IsVertical ? element.Y : element.X) + inset;
+            var end = start + length - 2 * inset;
+            var middle = (element.IsVertical ? element.X : element.Y) + size / 2;
+            stream.SetStrokeColor(element.Color.ToRgbColor()).SetLineWidth(size);
+            SetDashes(stream, isDotted, size, end - start, false, element.AlignsDashes ? start : (double?)null);
+            if (element.IsVertical)
+                stream.MoveTo(middle, start).LineTo(middle, end).Stroke();
+            else
+                stream.MoveTo(start, middle).LineTo(end, middle).Stroke();
+        }
+
+        /// <summary>Sets a pattern that begins and ends with a dash.</summary>
+        /// <param name="stream">The content of the page.</param>
+        /// <param name="isDotted">Whether to draw dots.</param>
+        /// <param name="width">Width of the line.</param>
+        /// <param name="length">Length of the line.</param>
+        /// <param name="isClosed">Whether the end of the line is its start.</param>
+        /// <param name="position">Place of the start, to get the same dashes as other lines instead.</param>
+        private static void SetDashes(
+            ContentStream stream, bool isDotted, double width, double length, bool isClosed, double? position)
+        {
+            var dash = isDotted ? 0 : width * (width < 2 ? 3 : 2);
+            var gap = isDotted ? 2 * width : width * (width < 2 ? 2 : 1.5);
+            if (isDotted)
+                stream.SetLineCap(1);
+            if (position is double place)
+            {
+                var phase = place % (dash + gap);
+                stream.SetDashPattern(new[] { dash, gap }, phase < 0 ? phase + dash + gap : phase);
+                return;
+            }
+
+            var room = length - (isClosed ? 0 : dash);
+            var count = Math.Round(room / (dash + gap), MidpointRounding.AwayFromZero);
+            if (count > 0)
+                stream.SetDashPattern(new[] { dash, room / count - dash });
         }
 
         /// <summary>Adds a rectangle with round corners to the current path.</summary>
