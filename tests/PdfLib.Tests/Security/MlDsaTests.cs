@@ -132,6 +132,10 @@ namespace PdfLib.Tests.Security
         {
             var layer = Validate(Signer(Create(Rsa)).Sign(Document()), Create(Rsa)).PostQuantum!;
             (layer.Mode, layer.Status, layer.IsProtected).Should().Be((PostQuantumMode.None, PostQuantumStatus.Missing, false));
+
+            // A signature that cannot be read at all.
+            layer = new SignatureValidator(Document()).Validate("Nothing").PostQuantum!;
+            (layer.Mode, layer.Status, layer.IsProtected).Should().Be((PostQuantumMode.None, PostQuantumStatus.Invalid, false));
         }
 
         [Fact]

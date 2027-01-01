@@ -250,7 +250,7 @@ namespace PdfLib.Security
             if (fields.Count == 1)
                 return Validate(fields[0]);
 
-            var result = new SignatureValidationResult { FieldName = fieldName };
+            var result = CreateResult(fieldName);
             result.Errors.Add(fields.Count == 0
                 ? $"Signature field '{fieldName}' not found"
                 : $"The document has several signature fields with the name '{fieldName}'");
@@ -270,9 +270,15 @@ namespace PdfLib.Security
                    GetCheck(found).Error == null;
         }
 
+        private SignatureValidationResult CreateResult(string name) => new SignatureValidationResult
+        {
+            FieldName = name,
+            PostQuantum = _checksMlDsa ? new PostQuantumResult(PostQuantumMode.None, PostQuantumStatus.Invalid) : null,
+        };
+
         private SignatureValidationResult Validate(FieldNode field)
         {
-            var result = new SignatureValidationResult { FieldName = field.Name };
+            var result = CreateResult(field.Name);
             try
             {
                 if (!IsSigned(field))
@@ -288,8 +294,8 @@ namespace PdfLib.Security
                 }
 
                 var check = GetCheck(field);
-                if (_checksMlDsa && !result.IsTimestamp)
-                    result.PostQuantum = CheckPostQuantumLayer(check);
+                if (_checksMlDsa)
+                    result.PostQuantum = result.IsTimestamp ? null : CheckPostQuantumLayer(check);
                 result.DocumentModified = check.IsDigestWrong;
                 if (check.Error != null)
                     throw new SecurityException(check.Error);
