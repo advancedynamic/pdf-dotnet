@@ -13,7 +13,13 @@ Please consider supporting this project by making a donation via PayPal: https:/
 | `AdvanceDynamic.Pdf` | PDF generation and manipulation (`PdfLib` namespaces) |
 | `AdvanceDynamic.Pdf.Rdlc` | Renders RDLC report definitions to PDF (`PdfLib.Rdlc`), .NET 10 and later |
 
-They are not on NuGet yet. Build local packages with:
+```bash
+dotnet add package AdvanceDynamic.Pdf
+```
+
+Versions follow [semantic versioning](https://semver.org/). Only the experimental ML-DSA signatures may change in any release.
+
+To build local packages:
 
 ```bash
 dotnet pack src/PdfLib -c Release -o artifacts
@@ -193,7 +199,7 @@ page.AddText("Rotated Page", 100, 500, new TextOptions
     ColorB = 0
 });
 
-var pdf = PdfDocument.Create()
+PdfDocument.Create()
     .AddPageObject(page)
     .Save("custom-page.pdf");
 ```
@@ -406,6 +412,9 @@ made page by page as well as for the result of the HTML and Office converters:
 
 ```csharp
 using PdfLib.Archive;
+using PdfLib.Content.Text;
+using PdfLib.Document;
+using PdfLib.Font;
 
 var document = PdfDocument.Create().SetTitle("Invoice 42").SetPdfA(PdfAConformance.PdfA3b).AddPage();
 document.GetPage(1).AddText("Invoice 42", 50, 750, new TextStyle(FontFactory.FromFile("Roboto-Regular.ttf"), 20));
@@ -429,6 +438,7 @@ bookmarks, form fields and tags:
 
 ```csharp
 using PdfLib.Manipulation;
+using PdfLib.Parser;
 using PdfLib.Security;
 
 new Stamper().LoadContent(File.ReadAllBytes("report.pdf"))
@@ -497,7 +507,7 @@ MIT License - see LICENSE file for details.
 
 ## Contributing
 
-Contributions are welcome! Please read our contributing guidelines before submitting pull requests.
+Contributions are welcome. Pull requests need a test for each fix or feature.
 
 ## Related Projects
 

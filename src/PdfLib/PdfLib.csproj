@@ -12,8 +12,8 @@
     <!-- Package metadata, see also Directory.Build.props -->
     <PackageId>AdvanceDynamic.Pdf</PackageId>
     <Product>PdfLib</Product>
-    <Description>A comprehensive PDF library for .NET supporting generation, parsing, and manipulation.</Description>
-    <PackageTags>pdf;document;generation;parsing;forms;signatures</PackageTags>
+    <Description>Creates, reads and changes PDF files without native dependencies: HTML, DOCX, XLSX and PPTX to PDF, PDF to DOCX and XLSX, text extraction, forms, digital signatures, encryption and PDF/A.</Description>
+    <PackageTags>pdf;html-to-pdf;docx;xlsx;pdfa;signature;forms;text-extraction;merge</PackageTags>
   </PropertyGroup>
 
   <!-- .NET Framework 4.8 specific -->

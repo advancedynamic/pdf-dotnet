@@ -1,4 +1,4 @@
-# Publishes the packages to NuGet when a version tag is pushed, for example v1.0.0-preview.4.
+# Publishes the packages to NuGet when a version tag is pushed, for example v1.0.0.
 #
 # nuget.org trusts this file by its name ("release.yml") and environment ("nuget"), so there is no API key to store.
 # The repository variable NUGET_USER has the profile name of the nuget.org account that created the policy.
