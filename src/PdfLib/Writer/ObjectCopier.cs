@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using PdfLib.Archive;
 using PdfLib.Exception;
 using PdfLib.Parser;
 using PdfLib.Parser.Objects;
@@ -68,7 +70,7 @@ namespace PdfLib.Writer
         /// Copies the whole document with its bookmarks, form, structure and everything else, and gets its pages.
         /// The page tree is written anew. Objects that nothing refers to are left out.
         /// </summary>
-        public IReadOnlyList<PdfDictionary> CopyDocument()
+        public IReadOnlyList<PdfDictionary> CopyDocument(bool keepConformance = false)
         {
             _isComplete = true;
             _target.Version = _source.Version;
@@ -92,6 +94,8 @@ namespace PdfLib.Writer
                 // Perms has signatures of the whole file, and DSS what is needed to check them.
                 if (entry.Key == "Perms" || entry.Key == "DSS")
                     HadSignatures = true;
+                else if (entry.Key == "Metadata" && !keepConformance)
+                    CopyMetadata(catalog, entry.Value);
                 else if (entry.Key != "Type" && entry.Key != "Pages")
                     catalog.Set(entry.Key, CopyValue(entry.Value, 1));
             }
@@ -103,6 +107,30 @@ namespace PdfLib.Writer
                 _target.FirstId = (_source.Resolve(id) as PdfString)?.Bytes;
             ProcessQueue();
             return pages.Select(page => (PdfDictionary)_target.GetObject(page)!).ToList();
+        }
+
+        /// <summary>Copies the metadata without a claim to conform to PDF/A, which nothing checks after a change.</summary>
+        private void CopyMetadata(PdfDictionary catalog, PdfObject value)
+        {
+            if (!(_source.Resolve(value) is StreamSlice stream))
+                return;
+
+            byte[] xmp;
+            try
+            {
+                xmp = _source.Decode(stream);
+            }
+            catch (System.Exception e) when (e is PdfException || e is NotSupportedException || e is InvalidDataException)
+            {
+                return;
+            }
+
+            // Metadata that cannot be read may have such a claim, so it is not kept.
+            var changed = XmpMetadata.RemoveConformance(xmp);
+            if (changed == xmp)
+                catalog.Set("Metadata", CopyValue(value, 1));
+            else if (changed != null)
+                catalog.Set("Metadata", _target.AddObject(PdfAOutput.CreateMetadata(changed)));
         }
 
         /// <summary>Copies pages by their 0-based index and gives them a new parent.</summary>

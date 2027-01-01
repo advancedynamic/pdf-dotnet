@@ -9,6 +9,9 @@ using Org.BouncyCastle.Cms;
 using Org.BouncyCastle.Security;
 using Org.BouncyCastle.Utilities.Collections;
 using Org.BouncyCastle.X509;
+using PdfLib.Archive;
+using PdfLib.Document;
+using PdfLib.Font;
 using PdfLib.Parser;
 using PdfLib.Parser.Objects;
 using PdfLib.Writer;
@@ -28,6 +31,7 @@ namespace PdfLib.Security
         private string? _location;
         private string? _contactInfo;
         private DateTime? _signDate;
+        private TrueTypeFont? _font;
 
         /// <summary>
         /// Gets the certificate info.
@@ -94,7 +98,7 @@ namespace PdfLib.Security
         }
 
         /// <summary>
-        /// Sets the signature field position and size.
+        /// Sets the signature field position and size. With a size of 0 the signature is invisible.
         /// </summary>
         public PdfSigner SetFieldPosition(float x, float y, float width, float height)
         {
@@ -111,6 +115,15 @@ namespace PdfLib.Security
         public PdfSigner SetFieldPage(int page)
         {
             _signatureField.Page = page;
+            return this;
+        }
+
+        /// <summary>
+        /// Sets the font of the visible signature. Documents that conform to PDF/A need one, because it gets embedded.
+        /// </summary>
+        public PdfSigner SetFont(TrueTypeFont font)
+        {
+            _font = font ?? throw new ArgumentNullException(nameof(font));
             return this;
         }
 
@@ -165,13 +178,13 @@ namespace PdfLib.Security
             SetText(signature, "Reason", _reason);
             SetText(signature, "Location", _location);
             SetText(signature, "ContactInfo", _contactInfo);
-            SetText(signature, "M", FormatPdfDate(signDate));
+            SetText(signature, "M", Metadata.FormatPdfDate(signDate));
             signature.Set("ByteRange", byteRange);
             signature.Set("Contents", contents);
 
             var rect = _signatureField.GetRect();
             var normal = new PdfDictionary();
-            normal.Set("N", writer.AddObject(Appearance(signDate)));
+            normal.Set("N", writer.AddObject(Appearance(writer, signDate)));
             var widget = Dictionary("Annot");
             widget.Set("Subtype", PdfName.Create("Widget"));
             widget.Set("FT", PdfName.Create("Sig"));
@@ -262,7 +275,7 @@ namespace PdfLib.Security
             target.Set(key, isAscii ? PdfString.Literal(value) : PdfString.Utf16Be(value));
         }
 
-        private PdfStream Appearance(DateTime signDate)
+        private PdfStream Appearance(IncrementalWriter writer, DateTime signDate)
         {
             var lines = new List<string> { "Digitally signed by: " + _signatureField.SignerName };
             if (!string.IsNullOrEmpty(_reason)) lines.Add("Reason: " + _reason);
@@ -271,11 +284,30 @@ namespace PdfLib.Security
             var corners = _signatureField.GetRect().ToDoubleArray();
             var width = Math.Abs(corners[2] - corners[0]);
             var height = Math.Abs(corners[3] - corners[1]);
+            var form = Dictionary("XObject");
+            form.Set("Subtype", PdfName.Create("Form"));
+            form.Set("BBox", PdfArray.FromNumbers(0, 0, width, height));
+            form.Set("Resources", new PdfDictionary());
+            if (width <= 0 || height <= 0)
+                return new PdfStream(form, new byte[0]);
+            if (_font == null && DeclaresPdfA(writer.Reader))
+                throw new Exception.SecurityException("The document conforms to PDF/A, which needs embedded fonts. " +
+                    "Use SetFont(), or make the signature invisible with SetFieldPosition(0, 0, 0, 0).");
+
+            IEmbeddableFont? embedded = _font;
             var text = new StringBuilder("BT /Helv 8 Tf 10 TL ");
             text.AppendFormat(CultureInfo.InvariantCulture, "4 {0:0.##} Td", height - 10);
             foreach (var line in lines)
             {
                 var safe = new StringBuilder();
+                if (embedded != null)
+                {
+                    foreach (var c in line)
+                        safe.Append(embedded.HasCharacter(c) ? c : '?');
+                    text.Append(" <").Append(BitConverter.ToString(embedded.EncodeText(safe.ToString())).Replace("-", "")).Append("> Tj T*");
+                    continue;
+                }
+
                 foreach (var c in line)
                     safe.Append(c >= 32 && c < 256 ? c : '?');
                 text.Append(" (").Append(safe.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)")).Append(") Tj T*");
@@ -284,15 +316,25 @@ namespace PdfLib.Security
             var font = Dictionary("Font");
             font.Set("Subtype", PdfName.Create("Type1"));
             font.Set("BaseFont", PdfName.Create("Helvetica"));
+            font.Set("Encoding", PdfName.Create("WinAnsiEncoding"));
             var fonts = new PdfDictionary();
-            fonts.Set("Helv", font);
-            var resources = new PdfDictionary();
-            resources.Set("Font", fonts);
-            var form = Dictionary("XObject");
-            form.Set("Subtype", PdfName.Create("Form"));
-            form.Set("BBox", PdfArray.FromNumbers(0, 0, width, height));
-            form.Set("Resources", resources);
+            fonts.Set("Helv", embedded != null ? embedded.WriteTo(writer.AddObject) : (PdfObject)font);
+            form.Set("Resources", new PdfDictionary().Set("Font", fonts));
             return new PdfStream(form, Encoding.GetEncoding("ISO-8859-1").GetBytes(text.Append(" ET").ToString()));
+        }
+
+        /// <summary>Checks if the metadata says that the document conforms to PDF/A.</summary>
+        private static bool DeclaresPdfA(DocumentReader reader)
+        {
+            try
+            {
+                return reader.Resolve(reader.GetCatalog().Get("Metadata")) is StreamSlice metadata &&
+                    XmpMetadata.HasConformance(reader.Decode(metadata));
+            }
+            catch (System.Exception e) when (e is Exception.PdfException || e is NotSupportedException || e is InvalidDataException)
+            {
+                return false;
+            }
         }
 
         private byte[] CreatePkcs7Signature(byte[] dataToSign)
@@ -362,16 +404,6 @@ namespace PdfLib.Security
                     }
                 }
             }
-        }
-
-        private static string FormatPdfDate(DateTime date)
-        {
-            var offset = TimeZoneInfo.Local.GetUtcOffset(date);
-            var sign = offset >= TimeSpan.Zero ? '+' : '-';
-            var hours = Math.Abs(offset.Hours);
-            var minutes = Math.Abs(offset.Minutes);
-            return "D:" + date.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + sign +
-                   hours.ToString("D2", CultureInfo.InvariantCulture) + "'" + minutes.ToString("D2", CultureInfo.InvariantCulture) + "'";
         }
     }
 }

@@ -126,7 +126,7 @@ namespace PdfLib.Manipulation
             var document = Document;
             var source = new PdfWriter();
             var copier = new ObjectCopier(document.Reader, source);
-            copier.CopyDocument();
+            copier.CopyDocument(keepConformance: true); // Nothing but the compression changes.
             if (copier.HadSignatures)
                 throw new SecurityException("Cannot optimize a signed document: its signatures would become invalid");
 

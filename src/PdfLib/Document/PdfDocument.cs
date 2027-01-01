@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using PdfLib.Archive;
 using PdfLib.Form;
 using PdfLib.Page;
 using PdfLib.Parser.Objects;
@@ -18,6 +19,7 @@ namespace PdfLib.Document
         private readonly List<Page.Page> _pages;
         private readonly Metadata _metadata;
         private string _version;
+        private readonly List<Attachment> _attachments = new List<Attachment>();
         private AcroForm? _form;
 
         /// <summary>
@@ -124,6 +126,48 @@ namespace PdfLib.Document
         }
 
         /// <summary>
+        /// Gets or sets the part of PDF/A that the document is written as, or null for an ordinary PDF.
+        /// </summary>
+        public PdfAConformance? PdfA { get; set; }
+
+        /// <summary>
+        /// Writes the document as PDF/A, or as an ordinary PDF if null is given.
+        /// </summary>
+        /// <remarks>
+        /// The output gets XMP metadata with the same values as the document metadata, and an sRGB output intent. Anything
+        /// that PDF/A does not allow makes rendering throw a <see cref="PdfAException"/>, most notably fonts that are not
+        /// embedded: use FontFactory.FromFile() instead of the standard fonts. Form fields and CMYK colors are not supported
+        /// in this mode.
+        /// </remarks>
+        public PdfDocument SetPdfA(PdfAConformance? conformance)
+        {
+            PdfA = conformance;
+            return this;
+        }
+
+        /// <summary>
+        /// Gets the attached files.
+        /// </summary>
+        public IReadOnlyList<Attachment> Attachments => _attachments.AsReadOnly();
+
+        /// <summary>
+        /// Attaches a file to the document. In PDF/A this needs <see cref="PdfAConformance.PdfA3b"/>.
+        /// </summary>
+        public PdfDocument AttachFile(Attachment attachment)
+        {
+            if (attachment == null)
+                throw new ArgumentNullException(nameof(attachment));
+            foreach (var existing in _attachments)
+            {
+                if (existing.Name == attachment.Name)
+                    throw new ArgumentException("There is an attachment named " + attachment.Name + " already", nameof(attachment));
+            }
+
+            _attachments.Add(attachment);
+            return this;
+        }
+
+        /// <summary>
         /// Adds a new page with the specified size.
         /// </summary>
         public PdfDocument AddPage(PageSize size)
@@ -207,6 +251,11 @@ namespace PdfLib.Document
         /// </summary>
         public void WriteTo(Stream stream)
         {
+            if (PdfA != null && _pages.Count == 0)
+                throw new PdfAException("A PDF/A document needs at least one page");
+            if (PdfA == PdfAConformance.PdfA2b && _attachments.Count > 0)
+                throw new PdfAException("PDF/A-2 cannot have attachments; use PdfAConformance.PdfA3b");
+
             var writer = new PdfWriter { Version = _version };
             writer.Root = writer.ReserveObject();
             var pages = writer.ReserveObject();
@@ -217,7 +266,7 @@ namespace PdfLib.Document
 
             var kids = new PdfArray();
             var references = new List<PdfReference>();
-            var resources = new Page.PageResourceWriter(writer);
+            var resources = new Page.PageResourceWriter(writer, omitUnusedFonts: PdfA != null);
             foreach (var page in _pages)
             {
                 var reference = page.WriteTo(writer, pages, resources);
@@ -234,7 +283,14 @@ namespace PdfLib.Document
             tree.Set("Count", PdfNumber.Int(kids.Count));
             writer.SetObject(pages, tree);
 
+            if (_attachments.Count > 0)
+                AttachmentWriter.Write(writer, _attachments);
+            if (PdfA is { } conformance)
+                PdfAOutput.Write(writer, catalog, conformance, _metadata);
+
             writer.Info = writer.AddObject(_metadata.ToDictionary());
+            if (PdfA != null)
+                new PdfAChecker(writer).Check();
             writer.Write(stream);
         }
 

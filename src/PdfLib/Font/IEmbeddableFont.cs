@@ -1,5 +1,5 @@
+using System;
 using PdfLib.Parser.Objects;
-using PdfLib.Writer;
 
 namespace PdfLib.Font
 {
@@ -10,6 +10,7 @@ namespace PdfLib.Font
         byte[] EncodeText(string text);
 
         /// <summary>Writes the font with the characters that were used so far.</summary>
-        PdfReference WriteTo(PdfWriter writer);
+        /// <param name="add">Adds an object to the file.</param>
+        PdfReference WriteTo(Func<PdfObject, PdfReference> add);
     }
 }

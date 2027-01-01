@@ -30,6 +30,9 @@ namespace PdfLib.Extraction
         /// <summary>Gets the operands of the operator that <see cref="Next"/> returned.</summary>
         public List<object?> Operands { get; private set; } = new List<object?>();
 
+        /// <summary>Gets whether a number was not written as PDF asks for it, such as "1e5" or "--5".</summary>
+        public bool HasMalformedNumbers { get; private set; }
+
         /// <summary>
         /// Reads up to and including the next operator. The result is null at the end of the data. An inline image is the
         /// operator "BI" without its data.
@@ -166,7 +169,7 @@ namespace PdfLib.Extraction
         }
 
         /// <summary>Malformed numbers such as "--5" or "1.2.3" are read up to the first problem.</summary>
-        private static object ParseNumber(string token)
+        private object ParseNumber(string token)
         {
             var start = 0;
             while (start < token.Length && (token[start] == '+' || token[start] == '-'))
@@ -183,6 +186,7 @@ namespace PdfLib.Extraction
                     end++;
             }
 
+            HasMalformedNumbers |= end < token.Length || start > 1 || end - start == (isReal ? 1 : 0);
             var number = "0" + token.Substring(start, end - start);
             var isNegative = token[0] == '-';
             if (!isReal && digits <= 15)

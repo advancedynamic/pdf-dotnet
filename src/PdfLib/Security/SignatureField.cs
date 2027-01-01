@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using PdfLib.Document;
 using PdfLib.Form;
 using PdfLib.Parser.Objects;
 
@@ -228,7 +229,7 @@ namespace PdfLib.Security
                 sig.Set("ContactInfo", PdfString.Literal(ContactInfo));
 
             var signDate = SignDate ?? DateTime.Now;
-            sig.Set("M", PdfString.Literal(FormatPdfDate(signDate)));
+            sig.Set("M", PdfString.Literal(Metadata.FormatPdfDate(signDate)));
 
             // ByteRange placeholder - will be updated after computing actual positions
             var byteRange = new PdfArray();
@@ -243,15 +244,6 @@ namespace PdfLib.Security
             sig.Set("Contents", PdfString.FromBytes(contentsPlaceholder, true));
 
             return sig;
-        }
-
-        private static string FormatPdfDate(DateTime date)
-        {
-            var offset = TimeZoneInfo.Local.GetUtcOffset(date);
-            var sign = offset >= TimeSpan.Zero ? '+' : '-';
-            var hours = Math.Abs(offset.Hours);
-            var minutes = Math.Abs(offset.Minutes);
-            return $"D:{date:yyyyMMddHHmmss}{sign}{hours:D2}'{minutes:D2}'";
         }
 
         private static string EscapeString(string s)
