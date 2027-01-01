@@ -8,8 +8,8 @@ namespace PdfLib.Tests
     internal static class TestThread
     {
         /// <summary>
-        /// Deep HTML up to the limits of the library fits in 1 MB with a Release build. The Debug build of the tests needs up to
-        /// 1.5 MB on .NET Framework.
+        /// The deepest HTML of the tests fits in 1 MB with a Release build. Their Debug build needs up to 1.5 MB on .NET
+        /// Framework.
         /// </summary>
         public static T Run<T>(Func<T> function, int stackSize = 2 * 1024 * 1024)
         {
