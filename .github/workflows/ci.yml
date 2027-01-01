@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Build the library
+        run: dotnet build src/PdfLib --configuration Release
+
+      - name: Test on .NET 8
+        run: dotnet test tests/PdfLib.Tests --framework net8.0
+
+      - name: Test on .NET 10
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/PdfLib.Tests --framework net10.0
+
+      - name: Test RDLC reports
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/PdfLib.Rdlc.Tests
+
+      # Elsewhere, .NET Framework can only be compiled for.
+      - name: Test on .NET Framework 4.8
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: dotnet test tests/PdfLib.Tests --framework net48
