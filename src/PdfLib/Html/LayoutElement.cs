@@ -54,6 +54,15 @@ namespace PdfLib.Html
         /// <summary>Gets or sets the radii of the corners from the upper left, clockwise. Empty without round corners.</summary>
         public double[] Radii { get; set; } = System.Array.Empty<double>();
 
+        /// <summary>Gets or sets the style of a border, "dashed" or "dotted", or null if it is solid.</summary>
+        public string? Dash { get; set; }
+
+        /// <summary>Gets or sets whether the dashes run from bottom to top.</summary>
+        public bool IsVertical { get; set; }
+
+        /// <summary>Gets or sets whether lines that cover each other must have the same dashes.</summary>
+        public bool AlignsDashes { get; set; }
+
         /// <summary>Gets or sets the area outside of which nothing is drawn, from the place of this element.</summary>
         public ClipArea? Clip { get; set; }
 

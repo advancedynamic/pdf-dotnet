@@ -11,9 +11,9 @@ namespace PdfLib.Html
 {
     /// <summary>
     /// Calculates the place of elements and handles page breaks. Blocks are placed below each other and text is wrapped
-    /// with the widths of the fonts. Blocks with "display: inline-block" are placed in lines like words. Blocks with
-    /// "position: fixed" are repeated on each page. Floats, other positioning, flexbox and grid are not supported: their
-    /// content is laid out as normal blocks.
+    /// with the widths of the fonts. Blocks with "display: inline-block" are placed in lines like words. Lines flow
+    /// around floats. Blocks with "position: absolute" are drawn over the content, and with "position: fixed" on each page.
+    /// Flexbox and grid are not supported: their content is laid out as normal blocks.
     /// </summary>
     internal sealed partial class LayoutEngine
     {
@@ -56,7 +56,27 @@ namespace PdfLib.Html
 
         private readonly HashSet<HtmlElement> _fixedElements = new HashSet<HtmlElement>();
 
-        /// <summary>The fixed element that is placed right now.</summary>
+        /// <summary>
+        /// Elements with "position: absolute" by the block that they refer to, from the page to the innermost block, with the
+        /// style around them and their place.
+        /// </summary>
+        private readonly List<List<Positioned>> _absolute = new List<List<Positioned>>();
+
+        private FloatArea _floats = new FloatArea();
+
+        /// <summary>Left end of the current lines.</summary>
+        private double _lineStart;
+
+        /// <summary>Place of the box on the canvas around it, while a box has its own canvas.</summary>
+        private (double X, double Y)? _outerPlace;
+
+        /// <summary>Where the content of the current block starts, null before its first margin.</summary>
+        private double? _contentTop;
+
+        /// <summary>Whether the current box has a canvas of its own.</summary>
+        private bool _isSeparate;
+
+        /// <summary>The element out of the normal flow that is placed right now.</summary>
         private HtmlElement? _placed;
 
         /// <summary>Numbers for page counters, null if they are not known.</summary>
@@ -136,6 +156,12 @@ namespace PdfLib.Html
             _placed = null;
             _pageNumber = null;
             _hasLostCounter = false;
+            _absolute.Clear();
+            _absolute.Add(new List<Positioned>());
+            _floats = new FloatArea();
+            _outerPlace = null;
+            _contentTop = null;
+            _isSeparate = false;
 
             var style = new ComputedStyle
             {
@@ -151,17 +177,35 @@ namespace PdfLib.Html
             var right = GetSpace(css, style, _contentWidth, "margin-right", "padding-right");
             if (_contentWidth - left - right < MinimumWidth)
                 left = right = 0;
-            var top = Math.Min(_contentHeight / 2, GetSpace(css, style, _contentWidth, "padding-top"));
-            var margin = Math.Min(_contentHeight / 2, GetSpace(css, style, _contentWidth, "margin-top"));
-            if (top > 0)
-                _y = margin + top;
-            else
-                _pendingMargin = margin;
 
-            LayoutChildren(CompleteTables(elements), style, left, _contentWidth - left - right);
+            // The space around the body is on every page, so that text keeps its distance from headers and footers.
+            var height = _contentHeight;
+            var padding = GetSpace(css, style, _contentWidth, "padding-top");
+            var top = Math.Min(height / 2, padding + GetSpace(css, style, _contentWidth, "margin-top"));
+            var bottom = Math.Min(height / 2 - top / 2, GetSpace(css, style, _contentWidth, "margin-bottom", "padding-bottom"));
+            if (height - top - bottom < MinimumWidth)
+                top = bottom = 0;
+            if (padding <= 0)
+            {
+                // The margin is shared with the one of the first block.
+                _y = -top;
+                _pendingMargin = top;
+            }
 
-            var pages = _canvas.Paginate(_marginLeft, _pageSize.Height - _marginTop, _contentHeight, MaxPages);
-            AddFixedElements(pages, left);
+            var pageTop = _pageSize.Height - _marginTop;
+            _contentHeight = height - top - bottom;
+            try
+            {
+                LayoutChildren(CompleteTables(elements), style, left, _contentWidth - left - right);
+            }
+            finally
+            {
+                _contentHeight = height;
+            }
+
+            PlaceAbsoluteElements(0, null, _contentWidth, height);
+            var pages = _canvas.Paginate(_marginLeft, pageTop - top, height - top - bottom, MaxPages, pageTop);
+            AddFixedElements(pages, left, top);
             ClearCaches();
 
             return pages;
@@ -180,7 +224,7 @@ namespace PdfLib.Html
         }
 
         /// <summary>Draws the elements with "position: fixed" on all pages.</summary>
-        private void AddFixedElements(List<LayoutPage> pages, double left)
+        private void AddFixedElements(List<LayoutPage> pages, double left, double top)
         {
             _pageCount = pages.Count;
             var contentHeight = _contentHeight;
@@ -188,7 +232,7 @@ namespace PdfLib.Html
             // More can be found inside of the ones that are placed.
             for (var index = 0; index < _fixed.Count; index++)
             {
-                var (element, style, y) = _fixed[index];
+                var (element, style, place) = _fixed[index];
                 var hasCounter = HasCounter(element);
                 var isBehind = Css.ParseInteger(Get(GetCss(element), "z-index")) < 0;
                 List<LayoutElement>? drawn = null;
@@ -201,7 +245,8 @@ namespace PdfLib.Html
                         // The space for page numbers depends on their digits.
                         _measureCache.Clear();
                         _contentHeight = _pageSize.Height;
-                        drawn = LayoutFixed(element, style, left, y, contentHeight);
+                        var (canvas, x, y) = LayoutPositioned(element, style, left, top + place, _contentWidth, contentHeight);
+                        drawn = canvas.GetElements(_marginLeft + x, _pageSize.Height - _marginTop - y);
                         _contentHeight = contentHeight;
                     }
                     count += drawn.Count;
@@ -210,22 +255,55 @@ namespace PdfLib.Html
                     page.Elements.InsertRange(isBehind ? 0 : page.Elements.Count, drawn);
                 }
             }
-            _placed = null;
             _pageNumber = null;
         }
+
+        /// <summary>Places the elements with "position: absolute" that refer to the innermost block.</summary>
+        /// <param name="left">Left edge of the block.</param>
+        /// <param name="top">Upper edge of the block, null for the page on which an element would be.</param>
+        /// <param name="width">Width of the block.</param>
+        /// <param name="height">Height of the block.</param>
+        private void PlaceAbsoluteElements(double left, double? top, double width, double height)
+        {
+            var elements = _absolute[_absolute.Count - 1];
+            // More can be found inside of the ones that are placed.
+            for (var index = 0; index < elements.Count; index++)
+            {
+                var (element, x, y) = (elements[index].Element, elements[index].X, elements[index].Y);
+                var start = top ?? 0;
+                var (canvas, boxX, boxY) = LayoutPositioned(element, elements[index].Style, x - left, y - start, width, height);
+                var css = GetCss(element);
+                var isOnPage = top == null && (HasPosition(css, "top") || HasPosition(css, "bottom"));
+                var place = top == null ? y : Math.Max(start, Math.Min(start + boxY, start + height));
+                _canvas.AddLayer(canvas, left + boxX, start + boxY, place, isOnPage, Css.ParseInteger(Get(css, "z-index")));
+            }
+            elements.Clear();
+        }
+
+        private static bool HasPosition(Dictionary<string, string> css, string side)
+        {
+            var value = Css.Trim(GetLower(css, side));
+            return value.Length > 0 && value != "auto";
+        }
+
+        /// <summary>Places an element with "position: fixed" or "absolute".</summary>
 
         /// <param name="element">The element.</param>
         /// <param name="parent">Style around it.</param>
         /// <param name="left">Place if the element has no "left" or "right".</param>
         /// <param name="top">Place if the element has no "top" or "bottom".</param>
+        /// <param name="width">Width of the area that positions refer to.</param>
         /// <param name="height">Height of the area that positions refer to.</param>
-        private List<LayoutElement> LayoutFixed(HtmlElement element, ComputedStyle parent, double left, double top, double height)
+        /// <returns>Content and its place in the area.</returns>
+        private (Canvas Canvas, double X, double Y) LayoutPositioned(
+            HtmlElement element, ComputedStyle parent, double left, double top, double width, double height)
         {
+            var placed = _placed;
             _placed = element;
             _blockCache.Remove(element);
-            var css = GetCss(element);
+            var original = GetCss(element);
+            var css = _cssCache[element] = new Dictionary<string, string>(original, StringComparer.Ordinal);
             var style = parent.Derive(element.Tag, css, element.Href, MaxFontSize);
-            var width = _contentWidth;
             double? GetPosition(string side, double percentOf) => Css.Length(Get(css, side), style.FontSize, style.RootSize, percentOf);
             var fromLeft = GetPosition("left", width);
             var fromRight = GetPosition("right", width);
@@ -244,13 +322,20 @@ namespace PdfLib.Html
                 outer = room;
             else
                 outer = Math.Min(Math.Max(minimum, room), maximum + 0.01);
-            outer = Math.Max(1, Math.Min(outer, _pageSize.Width));
+            // Text that is not broken may be longer than the page is wide, for example if it is rotated.
+            outer = Math.Max(1, Math.Min(outer, _pageSize.Width + (style.WhiteSpace == "nowrap" ? _pageSize.Height : 0)));
 
             // Percentages refer to the page here, not to the box around the element.
             if (element.IsImage)
                 css["width"] = ToPoints(maximum);
             if (GetPosition("height", height) is double given)
             {
+                if (GetLower(css, "position") == "absolute" && Css.Trim(GetLower(css, "box-sizing")) != "border-box")
+                {
+                    var borders = GetBorders(css, style);
+                    given += GetSpace(css, style, width, "padding-top", "padding-bottom") +
+                        GetWidth(borders, Side.Top) + GetWidth(borders, Side.Bottom);
+                }
                 css["height"] = ToPoints(given);
             }
             else if (!element.IsImage && fromTop != null && fromBottom != null)
@@ -260,12 +345,14 @@ namespace PdfLib.Html
             }
 
             var (canvas, boxHeight, _) = LayoutSeparately(element, parent, outer, outer - margins);
+            _cssCache[element] = original;
+            _placed = placed;
             var x = fromLeft ?? (fromRight != null ? width - fromRight.Value - outer : left);
             if (fromLeft != null && fromRight != null && IsAuto(css, "margin-left") && IsAuto(css, "margin-right"))
                 x += (room - outer) / 2;
             var y = fromTop ?? (fromBottom != null ? height - fromBottom.Value - boxHeight : top);
 
-            return canvas.GetElements(_marginLeft + x, _pageSize.Height - _marginTop - y);
+            return (canvas, x, y);
         }
 
         private static string ToPoints(double length) => length.ToString("0.######", CultureInfo.InvariantCulture) + "pt";
@@ -283,8 +370,56 @@ namespace PdfLib.Html
             return false;
         }
 
-        /// <summary>Checks if an element is taken out of the text and placed on each page.</summary>
-        private bool IsFixed(HtmlElement element) => element != _placed && GetLower(GetCss(element), "position") == "fixed";
+        private static bool IsOutOfFlow(Dictionary<string, string> css)
+        {
+            var position = GetLower(css, "position");
+            return position == "fixed" || position == "absolute";
+        }
+
+        /// <summary>Checks if an element is taken out of the text and placed on each page or over the content.</summary>
+        private bool IsOutOfFlow(HtmlElement element) => element != _placed && IsOutOfFlow(GetCss(element));
+
+        /// <summary>Gets the side on which an element floats, "left" or "right", or null.</summary>
+        private string? GetFloat(HtmlElement element)
+        {
+            return element == _placed ? null : GetFloat(GetCss(element));
+        }
+
+        private static string? GetFloat(Dictionary<string, string> css)
+        {
+            var side = GetLower(css, "float");
+            return (side == "left" || side == "right") && !IsOutOfFlow(css) ? side : null;
+        }
+
+        /// <summary>Checks if floats inside and outside of a block do not affect each other.</summary>
+        private static bool IsFloatRoot(Dictionary<string, string> css)
+        {
+            if (GetLower(css, "display") == "flow-root")
+                return true;
+            switch (css.ContainsKey("overflow") ? Css.Trim(GetLower(css, "overflow")) : "visible")
+            {
+                case "visible":
+                case "inherit":
+                case "initial":
+                case "clip":
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        /// <summary>Moves down below the floats on a side.</summary>
+        /// <param name="side">Value of "clear".</param>
+        /// <param name="margin">Margin of the next block.</param>
+        private void ClearFloats(string side, double margin = 0)
+        {
+            var bottom = _floats.GetBottom(Css.Trim(side).ToLowerInvariant());
+            if (_y + Math.Max(_pendingMargin, margin) < bottom)
+            {
+                _y = bottom - margin;
+                _pendingMargin = 0;
+            }
+        }
 
         /// <summary>Places children: text and inline elements in lines, everything else as blocks.</summary>
         private void LayoutChildren(List<HtmlElement> children, ComputedStyle style, double x, double width, double indent = 0)
@@ -295,7 +430,8 @@ namespace PdfLib.Html
 
             foreach (var child in children)
             {
-                if (!IsBlockLevel(child))
+                var clear = child.Tag == "br" && GetCss(child).TryGetValue("clear", out var value) ? value : null;
+                if (clear == null && !IsBlockLevel(child))
                 {
                     inline.Add(child);
                     continue;
@@ -305,6 +441,11 @@ namespace PdfLib.Html
                 {
                     LayoutInline(inline, style, x, width, indent);
                     inline.Clear();
+                }
+                if (clear != null)
+                {
+                    ClearFloats(clear);
+                    continue;
                 }
 
                 if (child.Tag == "li")
@@ -329,6 +470,12 @@ namespace PdfLib.Html
             var style = parent.Derive(element.Tag, css, element.Href, MaxFontSize);
             if (IsForcedBreak(Get(css, "break-before")))
                 AddPageBreak();
+
+            var isFloatRoot = IsFloatRoot(css);
+            if (css.TryGetValue("clear", out var clear))
+                ClearFloats(clear, GetSpace(css, style, width, "margin-top"));
+            if (!_floats.IsEmpty && (isFloatRoot || IsTable(element)))
+                (x, width, fixedWidth) = FindPlaceNextToFloats(element, css, parent, style, x, width, fixedWidth);
 
             double GetLength(string property) => GetSpace(css, style, width, property);
             var borders = GetBorders(css, style);
@@ -369,6 +516,15 @@ namespace PdfLib.Html
             var effectStart = _canvas.End;
             var effectTop = _y;
             var radii = GetRadii(css, style);
+            var position = GetLower(css, "position");
+            var isPositioned = isTransformed || position == "relative" || position == "absolute" || position == "fixed" || position == "sticky";
+            var (outerTop, outerPlace) = (_contentTop, _outerPlace);
+            if (isPositioned)
+            {
+                _absolute.Add(new List<Positioned>());
+                _contentTop = null;
+                _outerPlace = null;
+            }
 
             if (grid != null)
             {
@@ -393,6 +549,9 @@ namespace PdfLib.Html
                     _keepFrom ??= top;
                 }
                 _y += paddingTop;
+                var floats = _floats;
+                if (isFloatRoot)
+                    _floats = new FloatArea();
 
                 var innerLeft = x + left + paddingLeft;
                 var innerWidth = available - paddingLeft - paddingRight;
@@ -410,9 +569,17 @@ namespace PdfLib.Html
                     LayoutChildren(GetChildren(element, style), style, innerLeft, innerWidth, indent);
                 }
 
+                if (isFloatRoot)
+                {
+                    ClearFloats("both");
+                    _floats = floats;
+                }
                 if (isDecorated || paddingBottom > 0)
                     ApplyMargin();
                 _y += paddingBottom;
+                var space = GetLength("padding-bottom");
+                if (space > 0 && _tableDepth == 0 && !_isSeparate)
+                    _canvas.Reserve(top, _y, space);
                 if (height > 0 && _y < top + height)
                 {
                     _canvas.AddAtom(top, top + height, new List<LayoutElement>());
@@ -426,6 +593,17 @@ namespace PdfLib.Html
                 }
                 if (element.IsHeading)
                     _keepFrom = top;
+            }
+
+            if (isPositioned)
+            {
+                var (borderLeft, borderTop) = (GetWidth(borders, Side.Left), GetWidth(borders, Side.Top));
+                var start = (_contentTop ?? _y + _pendingMargin) + borderTop;
+                PlaceAbsoluteElements(x + left + borderLeft, start, Math.Max(0, available - borderLeft - GetWidth(borders, Side.Right)),
+                    Math.Max(0, _y - start - GetWidth(borders, Side.Bottom)));
+                _absolute.RemoveAt(_absolute.Count - 1);
+                _contentTop = outerTop ?? _contentTop;
+                _outerPlace = outerPlace;
             }
 
             if (isTransformed || opacity < 1)
@@ -442,6 +620,30 @@ namespace PdfLib.Html
             _pendingMargin = Math.Max(_pendingMargin, GetLength("margin-bottom"));
             if (IsForcedBreak(Get(css, "break-after")))
                 AddPageBreak();
+        }
+
+        /// <summary>Finds the place of a table, or of another block that lines do not flow through.</summary>
+        /// <returns>Left, available width, and the width of the box if it is known.</returns>
+        private (double X, double Width, double? FixedWidth) FindPlaceNextToFloats(HtmlElement element, Dictionary<string, string> css,
+            ComputedStyle parent, ComputedStyle style, double x, double width, double? fixedWidth)
+        {
+            var margin = GetSpace(css, style, width, "margin-top");
+            var given = GetGivenWidth(element, css, style, width);
+            var needed = Math.Min(width, given != null
+                ? given.Value + GetSpace(css, style, width, "margin-left", "margin-right")
+                : MeasureBlock(element, parent, width).Minimum);
+
+            var y = _y + Math.Max(_pendingMargin, margin);
+            var (left, right) = _floats.GetRoom(y, x, x + width);
+            while (right - left < needed - 0.01 && _floats.GetNext(y) is double next)
+            {
+                y = next;
+                _y = y - margin;
+                _pendingMargin = 0;
+                (left, right) = _floats.GetRoom(y, x, x + width);
+            }
+
+            return right - left < width - 0.01 ? (left, right - left, fixedWidth ?? given) : (x, width, fixedWidth);
         }
 
         /// <summary>Places a list item. The marker is drawn next to the first line.</summary>
@@ -469,18 +671,25 @@ namespace PdfLib.Html
         {
             var (oldCanvas, y, pendingMargin, keepFrom) = (_canvas, _y, _pendingMargin, _keepFrom);
             var (markers, firstBaseline, lastBaseline) = (_markers, _firstBaseline, _lastBaseline);
+            var (floats, outerPlace, contentTop, lineStart, isSeparate) = (_floats, _outerPlace, _contentTop, _lineStart, _isSeparate);
+            _outerPlace ??= (_lineStart, _y + _pendingMargin);
+            _floats = new FloatArea();
+            _contentTop = null;
+            _isSeparate = true;
             var canvas = _canvas = new Canvas();
             _y = _pendingMargin = 0;
             _keepFrom = _firstBaseline = _lastBaseline = null;
             _markers = new List<(TextRun, double)>();
 
             LayoutBlock(element, parent, 0, outer, 1, width);
+            ClearFloats("both");
             ApplyMargin();
             var height = _y;
             var baseline = (IsTable(element) ? _firstBaseline : _lastBaseline) ?? height;
 
             (_canvas, _y, _pendingMargin, _keepFrom) = (oldCanvas, y, pendingMargin, keepFrom);
             (_markers, _firstBaseline, _lastBaseline) = (markers, firstBaseline, lastBaseline);
+            (_floats, _outerPlace, _contentTop, _lineStart, _isSeparate) = (floats, outerPlace, contentTop, lineStart, isSeparate);
             return (canvas, height, baseline);
         }
 
@@ -495,7 +704,7 @@ namespace PdfLib.Html
             if (!(width > 0))
                 return null;
             // Blocks and tables include their padding and borders in the width.
-            var isContent = (IsInlineBox(element) || element == _placed) && !IsTable(element) &&
+            var isContent = (IsInlineBox(element) || GetFloat(element) != null || element == _placed) && !IsTable(element) &&
                 Css.Trim(GetLower(css, "box-sizing")) != "border-box";
 
             return isContent ? width + GetFrameWidth(css, style) : width;
@@ -576,6 +785,14 @@ namespace PdfLib.Html
                 // A percentage depends on the width that is looked for here.
                 if (GetGivenWidth(element, css, style, null) is double wanted)
                     minimum = maximum = Math.Max(minimum, Math.Min(width, wanted));
+                if (Css.Length(Get(css, "min-width"), style.FontSize, style.RootSize) is double narrowest && narrowest > 0)
+                {
+                    if (!IsTable(element) && Css.Trim(GetLower(css, "box-sizing")) != "border-box")
+                        narrowest += GetFrameWidth(css, style);
+                    narrowest = Math.Min(width, narrowest);
+                    minimum = Math.Max(minimum, narrowest);
+                    maximum = Math.Max(maximum, narrowest);
+                }
                 var margins = GetSpace(css, style, 0, "margin-left", "margin-right");
                 minimum += margins;
                 maximum += margins;
@@ -613,7 +830,7 @@ namespace PdfLib.Html
 
             RuntimeHelpers.EnsureSufficientExecutionStack();
             var display = GetLower(GetCss(element), "display");
-            if (display == "none" || IsFixed(element) || IsInlineBox(element))
+            if (display == "none" || IsOutOfFlow(element) || GetFloat(element) != null || IsInlineBox(element))
                 return _blockCache[element] = false;
 
             switch (display)
@@ -675,6 +892,12 @@ namespace PdfLib.Html
                 if (_defaultStyles.TryGetValue(element.Tag, out var defaults))
                     Css.Replace(css, defaults);
                 Css.Replace(css, element.Styles);
+                var display = GetLower(css, "display");
+                if (display.StartsWith("table-", StringComparison.Ordinal) && (IsOutOfFlow(css) || GetFloat(css) != null))
+                    css["display"] = display = "block";
+                // This has no content that could be a part of a table.
+                if (element.Tag == "br" && display.IndexOf("table", StringComparison.Ordinal) >= 0)
+                    css["display"] = "inline";
                 _cssCache[element] = css;
             }
 
@@ -703,12 +926,12 @@ namespace PdfLib.Html
             return Css.IsNumber(value) ? value + "px" : value;
         }
 
-        private static double GetWidth(Dictionary<Side, (double Width, Rgba Color)> borders, Side side) =>
+        private static double GetWidth(Dictionary<Side, (double Width, Rgba Color, string? Dash)> borders, Side side) =>
             borders.TryGetValue(side, out var border) ? border.Width : 0;
 
-        private static Dictionary<Side, (double Width, Rgba Color)> GetBorders(Dictionary<string, string> css, ComputedStyle style)
+        private static Dictionary<Side, (double Width, Rgba Color, string? Dash)> GetBorders(Dictionary<string, string> css, ComputedStyle style)
         {
-            var borders = new Dictionary<Side, (double, Rgba)>();
+            var borders = new Dictionary<Side, (double, Rgba, string?)>();
             for (var i = 0; i < 4; i++)
             {
                 var name = "border-" + SideNames[i];
@@ -729,7 +952,7 @@ namespace PdfLib.Html
                 value = GetLower(css, name + "-color");
                 var color = value.Length == 0 || value == "currentcolor" ? style.Color : Rgba.Parse(value);
                 if (width > 0 && color != null)
-                    borders[Sides[i]] = (Math.Min(width, 100), color.Value);
+                    borders[Sides[i]] = (Math.Min(width, 100), color.Value, type == "dashed" || type == "dotted" ? type : null);
             }
 
             return borders;
@@ -790,6 +1013,7 @@ namespace PdfLib.Html
         {
             _y += _pendingMargin;
             _pendingMargin = 0;
+            _contentTop ??= _y;
         }
 
         private void AddPageBreak()
@@ -863,6 +1087,26 @@ namespace PdfLib.Html
             }
 
             return result.ToString();
+        }
+
+        /// <summary>An element with "position: absolute" that has no place yet.</summary>
+        private sealed class Positioned
+        {
+            public Positioned(HtmlElement element, ComputedStyle style, double x, double y)
+            {
+                Element = element;
+                Style = style;
+                X = x;
+                Y = y;
+            }
+
+            public HtmlElement Element { get; }
+
+            public ComputedStyle Style { get; }
+
+            public double X { get; }
+
+            public double Y { get; }
         }
     }
 }

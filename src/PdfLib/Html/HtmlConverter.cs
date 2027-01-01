@@ -11,8 +11,8 @@ using PdfLib.Page;
 namespace PdfLib.Html
 {
     /// <summary>
-    /// Converts HTML with CSS to PDF documents. Floats, absolute positioning, flexbox and grid are not supported, their
-    /// content is laid out as normal blocks.
+    /// Converts HTML with CSS to PDF documents. Flexbox and grid are not supported, their content is laid out as normal
+    /// blocks.
     /// </summary>
     /// <remarks>
     /// Safe for untrusted HTML: it can not read local files or reach the network unless

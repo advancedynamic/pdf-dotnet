@@ -27,11 +27,14 @@ namespace PdfLib.Html
             "href", "src", "width", "height", "alt", "colspan", "rowspan", "start", "value", "border", "cellpadding",
         };
 
+        /// <summary>Other styles are drawn as solid lines. This has to be above the list that uses it.</summary>
+        private static readonly string[] BorderStyles = { "none", "hidden", "solid", "dashed", "dotted", "inherit", "initial" };
+
         /// <summary>Properties that have no effect, with the values that do not need one.</summary>
         private static readonly Dictionary<string, string[]> Unsupported = new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
-            ["float"] = new[] { "none" },
-            ["position"] = new[] { "static", "relative", "fixed" },
+            ["float"] = new[] { "none", "left", "right" },
+            ["position"] = new[] { "static", "relative", "absolute", "fixed" },
             ["display"] = ("none inline block list-item flow-root inline-block table inline-table table-row table-cell " +
                 "table-caption table-header-group table-row-group table-footer-group table-column table-column-group " +
                 "inherit initial").Split(' '),
@@ -45,6 +48,10 @@ namespace PdfLib.Html
             ["max-width"] = new[] { "none", "100%" },
             ["min-height"] = new[] { "auto", "0", "0px" },
             ["max-height"] = new[] { "none", "100%" },
+            ["border-top-style"] = BorderStyles,
+            ["border-right-style"] = BorderStyles,
+            ["border-bottom-style"] = BorderStyles,
+            ["border-left-style"] = BorderStyles,
         };
 
         private readonly string _html;
@@ -238,14 +245,21 @@ namespace PdfLib.Html
                     continue;
                 var property = style.Key;
                 var value = Css.Trim(style.Value).ToLowerInvariant();
-                if (Array.IndexOf(harmless, value) >= 0 || (tag == "img" && property == "max-width") ||
+                if (Array.IndexOf(harmless, value) >= 0 || (tag == "img" && (property == "max-width" || property == "max-height")) ||
+                    (property == "min-width" && HasContentWidth(styles)) ||
                     (property == "transform" && Matrix.Parse(value, 1, 1, 1, 1) != null))
                     continue;
+                if (property.StartsWith("border-", StringComparison.Ordinal))
+                    property = "border-style: " + StyleSheet.Shorten(TextRun.Clean(value), 30);
                 AddUnsupported(property == "display" || property == "position" || property == "transform"
                     ? property + ": " + StyleSheet.Shorten(TextRun.Clean(value), 30)
                     : property);
             }
         }
+
+        /// <summary>Checks if the width of a box depends on its content.</summary>
+        private static bool HasContentWidth(Dictionary<string, string> styles) => styles.ContainsKey("float") ||
+            (styles.TryGetValue("display", out var display) && display.StartsWith("inline-", StringComparison.OrdinalIgnoreCase));
 
         /// <summary>Adds the element for "::before" or "::after", if the style sheets have content for it.</summary>
         private void AddPseudoElement(HtmlElement parent, MarkupNode node, string name)

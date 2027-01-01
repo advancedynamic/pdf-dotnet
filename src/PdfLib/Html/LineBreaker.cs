@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using PdfLib.Font;
 
 namespace PdfLib.Html
@@ -30,6 +31,19 @@ namespace PdfLib.Html
         private List<(TextRun Run, string Text)> _word = new List<(TextRun, string)>();
         private List<(TextRun Run, string Text)> _spaces = new List<(TextRun, string)>();
 
+        private FloatArea? _floats;
+
+        // Area of the lines, while there are floats
+        private double _left;
+        private double _width;
+        private double _y;
+
+        /// <summary>Floats that do not fit next to the current line.</summary>
+        private readonly List<InlineBox> _waiting = new List<InlineBox>();
+
+        /// <summary>Gets the floats in the text of the last call of <see cref="Break"/>, with their left and top.</summary>
+        public List<(InlineBox Box, double X, double Top)> Floats { get; private set; } = new List<(InlineBox, double, double)>();
+
         /// <summary>Gets the characters that the fonts could not show so far.</summary>
         public IReadOnlyList<int> MissingCharacters => _missing;
 
@@ -37,18 +51,33 @@ namespace PdfLib.Html
         /// <param name="runs">The text.</param>
         /// <param name="width">Width of the lines.</param>
         /// <param name="indent">Indent of the first line.</param>
-        public List<TextLine> Break(List<TextRun> runs, double width, double indent = 0)
+        /// <param name="floats">Boxes around which the lines flow. The ones in the text are added.</param>
+        /// <param name="left">Left end of the lines in the area.</param>
+        /// <param name="top">Upper end of the lines in the area.</param>
+        public List<TextLine> Break(
+            List<TextRun> runs, double width, double indent = 0, FloatArea? floats = null, double left = 0, double top = 0)
         {
             _lines = new List<TextLine>();
             _word.Clear();
             _spaces.Clear();
-            _limit = Math.Max(width, 1);
+            _floats = floats;
+            Floats = new List<(InlineBox, double, double)>();
+            _waiting.Clear();
+            _width = _limit = Math.Max(width, 1);
+            _left = left;
+            _y = top;
             StartLine();
             _x = Math.Min(Math.Max(indent, 0), _limit / 2);
             var isOpen = false;
 
             foreach (var run in runs)
             {
+                if (run.Box?.FloatSide != null)
+                {
+                    PlaceWord();
+                    AddFloat(run.Box);
+                    continue;
+                }
                 foreach (var part in Split(run))
                 {
                     isOpen = true;
@@ -66,9 +95,10 @@ namespace PdfLib.Html
                     }
                     else if (part.Length == 0)
                     {
-                        PlaceWord();
+                        if (!run.IsUnbroken)
+                            PlaceWord();
                     }
-                    else if (part[0] == ' ')
+                    else if (part[0] == ' ' && !(run.IsUnbroken && _word.Count > 0))
                     {
                         PlaceWord();
                         AddSpaces(run, part);
@@ -87,6 +117,7 @@ namespace PdfLib.Html
                     _line.Include(runs[runs.Count - 1]);
                 FinishLine();
             }
+            PlaceWaiting();
 
             return _lines;
         }
@@ -111,12 +142,13 @@ namespace PdfLib.Html
                     }
                     else if (part.Length == 0)
                     {
-                        word = 0;
+                        word = run.IsUnbroken ? word : 0;
                     }
                     else if (part[0] == ' ')
                     {
-                        spaces += GetWidth(run, part);
-                        word = 0;
+                        var width = GetWidth(run, part);
+                        spaces += width;
+                        word = run.IsUnbroken && word > 0 ? word + width : 0;
                     }
                     else
                     {
@@ -295,6 +327,14 @@ namespace PdfLib.Html
 
             var word = _word;
             _word = new List<(TextRun, string)>();
+
+            // Only text that is not broken can have spaces here. The last ones may be at the end of the line.
+            var count = word.Count;
+            while (count > 1 && word[count - 1].Text[0] == ' ')
+                count--;
+            var after = word.GetRange(count, word.Count - count);
+            word.RemoveRange(count, word.Count - count);
+
             double width = 0;
             foreach (var (run, text) in word)
                 width += GetWidth(run, text);
@@ -303,13 +343,39 @@ namespace PdfLib.Html
                 spaceWidth += GetWidth(run, text);
 
             if (_hasContent && _x + spaceWidth + width > _limit + Epsilon)
+            {
                 FinishLine();
+                spaceWidth = 0;
+            }
+            if (!_hasContent)
+                MoveBelowFloats(spaceWidth + width);
             PlaceSpaces();
 
             if (_x + width <= _limit + Epsilon)
             {
                 foreach (var (run, text) in word)
                     Append(run, text);
+                _spaces = after;
+                return;
+            }
+
+            if (word.Any(part => part.Text[0] == ' '))
+            {
+                // Text that may not be broken is broken like other text, rather than cut off.
+                foreach (var part in word)
+                {
+                    if (part.Text[0] == ' ')
+                    {
+                        PlaceWord();
+                        _spaces.Add(part);
+                    }
+                    else
+                    {
+                        _word.Add(part);
+                    }
+                }
+                PlaceWord();
+                _spaces = after;
                 return;
             }
 
@@ -328,6 +394,56 @@ namespace PdfLib.Html
                     Append(run, part);
                 }
             }
+            _spaces = after;
+        }
+
+        /// <summary>Places a float next to the current line, or below it if there is no room.</summary>
+        private void AddFloat(InlineBox box)
+        {
+            if (_waiting.Count > 0 || (_hasContent && _x + box.Width > _limit + Epsilon))
+            {
+                _waiting.Add(box);
+                return;
+            }
+
+            PlaceFloat(box);
+            FindRoom();
+        }
+
+        private void PlaceWaiting()
+        {
+            foreach (var box in _waiting)
+                PlaceFloat(box);
+            _waiting.Clear();
+        }
+
+        private void PlaceFloat(InlineBox box)
+        {
+            if (_floats == null)
+                return;
+            var (x, top) = _floats.Place(box.FloatSide == "left", box.Width, box.Height, _y, _left, _left + _width);
+            Floats.Add((box, x, top));
+        }
+
+        /// <summary>Moves an empty line down until there is enough room next to the floats.</summary>
+        private void MoveBelowFloats(double width)
+        {
+            while (_limit < _width && _x + width > _limit + Epsilon && _floats?.GetNext(_y) is double next)
+            {
+                _line.Gap += next - _y;
+                _y = next;
+                FindRoom();
+            }
+        }
+
+        private void FindRoom()
+        {
+            if (_floats == null || _floats.IsEmpty)
+                return;
+            var (left, right) = _floats.GetRoom(_y, _left, _left + _width);
+            _line.Shift = left - _left;
+            _limit = right - left;
+            _line.Room = _limit;
         }
 
         private void PlaceSpaces()
@@ -379,7 +495,9 @@ namespace PdfLib.Html
         {
             _line = new TextLine();
             _x = 0;
+            _limit = _width;
             _hasContent = false;
+            FindRoom();
         }
 
         private void FinishLine()
@@ -387,6 +505,8 @@ namespace PdfLib.Html
             _line.Finish();
             _lines.Add(_line);
             _spaces.Clear();
+            _y += _line.Height;
+            PlaceWaiting();
             StartLine();
         }
 

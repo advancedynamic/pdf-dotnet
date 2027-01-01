@@ -19,24 +19,36 @@ namespace PdfLib.Html
         {
             var runs = new List<TextRun>();
             var endsWithSpace = true;
+            _lineStart = x;
             CollectRuns(elements, style, width, runs, ref endsWithSpace, false);
             LayoutRuns(runs, style, x, width, indent);
         }
 
         private void LayoutRuns(List<TextRun> runs, ComputedStyle style, double x, double width, double indent = 0)
         {
-            var lines = _breaker.Break(runs, width, indent);
+            var hasFloats = !_floats.IsEmpty || runs.Exists(run => run.Box?.FloatSide != null);
+            var lines = hasFloats
+                ? _breaker.Break(runs, width, indent, _floats, x, _y + _pendingMargin)
+                : _breaker.Break(runs, width, indent);
+            foreach (var (box, left, boxTop) in _breaker.Floats)
+            {
+                if (box.Canvas != null)
+                {
+                    _canvas.Merge(box.Canvas, left, boxTop);
+                    _canvas.KeepTogether(boxTop, boxTop + box.Height);
+                }
+            }
             if (lines.Count == 0)
                 return;
             ApplyMargin();
 
             foreach (var line in lines)
             {
-                var top = _y;
+                var top = _y += line.Gap;
                 var baseline = top + line.Ascent;
                 _firstBaseline ??= baseline;
                 _lastBaseline = baseline;
-                var offset = x + line.GetOffset(width, style.Align);
+                var offset = x + line.Shift + line.GetOffset(line.Room ?? width, style.Align);
                 var elements = new List<LayoutElement>();
 
                 foreach (var (run, right) in _markers)
@@ -150,11 +162,18 @@ namespace PdfLib.Html
                 var css = GetCss(element);
                 if (GetLower(css, "display") == "none")
                     continue;
-                if (IsFixed(element))
+                if (IsOutOfFlow(element))
                 {
-                    if (!measure && _fixedElements.Add(element))
+                    if (measure)
+                        continue;
+                    var y = _y + _pendingMargin;
+                    if (GetLower(css, "position") == "absolute")
                     {
-                        var y = _y + _pendingMargin;
+                        var (placeX, placeY) = _outerPlace ?? (_lineStart, y);
+                        _absolute[_absolute.Count - 1].Add(new Positioned(element, WithoutBackground(style, 0), placeX, placeY));
+                    }
+                    else if (_fixedElements.Add(element))
+                    {
                         _fixed.Add((element, WithoutBackground(style, 0), y < _contentHeight ? y : 0));
                     }
                     continue;
@@ -162,14 +181,16 @@ namespace PdfLib.Html
                 var child = style.Derive(element.Tag, css, element.Href, MaxFontSize);
                 child.Background = Rgba.Over(Rgba.Parse(Get(css, "background-color")), style.Background);
 
-                var run = element.IsImage ? CreateImageRun(element, css, child, width)
+                var side = GetFloat(element);
+                var run = side != null ? CreateFloatRun(element, css, style, child, width, measure, side)
+                    : element.IsImage ? CreateImageRun(element, css, child, width)
                     : IsInlineBox(element) ? CreateBoxRun(element, css, style, child, width, measure)
                     : HasInlineFrame(css, child) ? CreateFramedRun(element, css, style, child, width, measure)
                     : null;
                 if (run != null)
                 {
                     runs.Add(run);
-                    endsWithSpace = false;
+                    endsWithSpace &= side != null;
                 }
                 else if (!element.IsImage)
                 {
@@ -240,6 +261,40 @@ namespace PdfLib.Html
             return CreateBoxRun(style, new InlineBox(minimum, outer, height, baseline, "", canvas, true));
         }
 
+        /// <summary>Places a box next to which lines flow.</summary>
+        private TextRun CreateFloatRun(HtmlElement element, Dictionary<string, string> css, ComputedStyle parent, ComputedStyle style,
+            double width, bool measure, string side)
+        {
+            var placed = _placed;
+            _placed = element;
+            var (minimum, maximum) = MeasureBlock(element, parent, width);
+            var margins = GetSpace(css, style, width, "margin-left", "margin-right");
+            if (element.IsImage)
+            {
+                // A percentage refers to the width around the image, not to the image.
+                _cssCache[element] = new Dictionary<string, string>(css, StringComparer.Ordinal) { ["width"] = ToPoints(maximum) };
+                minimum = maximum += margins;
+            }
+
+            InlineBox box;
+            if (measure)
+            {
+                // The box is a little wider than its content, see below.
+                box = new InlineBox(minimum, maximum + 0.02);
+            }
+            else
+            {
+                var wanted = element.IsImage ? null : GetGivenWidth(element, css, style, width);
+                var outer = Math.Max(1, wanted != null ? wanted.Value + margins : Math.Min(Math.Max(minimum, width), maximum + 0.01));
+                var (canvas, height, _) = LayoutSeparately(element, WithoutBackground(parent, 0), outer, Math.Max(0, outer - margins));
+                box = new InlineBox(minimum, outer, height, canvas: canvas, floatSide: side);
+            }
+            _cssCache[element] = css;
+            _placed = placed;
+
+            return CreateBoxRun(style, box);
+        }
+
         private static bool HasLineBreak(HtmlElement element)
         {
             foreach (var child in element.Children)
@@ -297,6 +352,7 @@ namespace PdfLib.Html
             var scale = Math.Min(
                 Math.Min(1, width / imageWidth),
                 Math.Min(maxHeight / imageHeight, (GetSize("max-width", width) ?? width) / imageWidth));
+            scale = Math.Min(scale, (GetSize("max-height", maxHeight) ?? maxHeight) / imageHeight);
 
             var plain = style.Clone();
             plain.Rise = 0;
@@ -324,6 +380,7 @@ namespace PdfLib.Html
             return new TextRun(text, Fonts.Resolve(style.FontFamily, style.Bold, style.Italic), style)
             {
                 LineHeight = Math.Min(style.LineHeight, _contentHeight / style.FontSize), Preserve = style.PreservesSpaces,
+                IsUnbroken = style.WhiteSpace == "nowrap",
             };
         }
 

@@ -131,7 +131,8 @@ namespace PdfLib.Tests.Html
                     return string.Join("|", "I", start, link);
                 default:
                     return string.Join("|", "R", start, Format(element.Color), element.LineWidth is double width ? Format(width) : "-",
-                        element.Radii.Sum() > 0 ? Format(element.Radii) : "-");
+                        element.Radii.Sum() > 0 ? Format(element.Radii) : "-", element.Dash == null ? "-"
+                            : element.Dash + (element.IsVertical ? " vertical" : "") + (element.AlignsDashes ? " aligned" : ""));
             }
         }
 
@@ -157,7 +158,7 @@ namespace PdfLib.Tests.Html
                 if (left[i] == right[i])
                     continue;
                 // The text itself is last, and everything before it is made of numbers or words.
-                if (left[0] == "T" && i >= 7 && i != 8)
+                if ((left[0] == "T" && i >= 7 && i != 8) || (left[0] == "R" && i == 8))
                     return false;
                 if (left[i] == "-" || right[i] == "-")
                     return false;

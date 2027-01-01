@@ -84,8 +84,9 @@ foreach (var warning in converter.Warnings)     // missing images and characters
 ```
 
 It supports style sheets with selectors, `:nth-child`, `:not`, `::before` and `::after`, tables with spans and repeated
-headers, lists, `inline-block`, borders, round corners, opacity, `transform`, `@page`, and `position: fixed` with
-`counter(page)` for headers and footers. Floats, absolute positioning, flexbox and grid are laid out as normal blocks.
+headers, lists, `inline-block`, `float`, `position: absolute`, borders, round corners, opacity, `transform`, `@page`, and
+`position: fixed` with `counter(page)` for headers and footers. The margin and padding of `<body>` are on every page.
+Flexbox and grid are laid out as normal blocks.
 
 The standard fonts only have Western European characters. Use `RegisterFont` with a TrueType font for others.
 

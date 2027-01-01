@@ -11,6 +11,9 @@ namespace PdfLib.Html
     /// </summary>
     internal sealed class Canvas
     {
+        /// <summary>Empty space inside of a box that may be left out at the end of a page.</summary>
+        private const double MaxCut = 24;
+
         private const double Epsilon = 0.001;
         private const int MaxRepeated = 500_000;
 
@@ -26,11 +29,17 @@ namespace PdfLib.Html
 
         private readonly List<Header> _headers = new List<Header>();
 
+        /// <summary>Boxes over the content that take no space.</summary>
+        private readonly List<Layer> _layers = new List<Layer>();
+
+        /// <summary>Blocks with the space that they need at the end of each page.</summary>
+        private readonly List<(double Top, double Bottom, double Space)> _spaces = new List<(double, double, double)>();
+
         /// <summary>Positions of forced page breaks.</summary>
         private readonly List<double> _breaks = new List<double>();
 
         /// <summary>Gets the current end of the content.</summary>
-        public Mark End => new Mark(_atoms.Count, _decorations.Count, _keeps.Count, _headers.Count);
+        public Mark End => new Mark(_atoms.Count, _decorations.Count, _keeps.Count, _headers.Count, _layers.Count);
 
         public void AddAtom(double top, double bottom, List<LayoutElement> elements) =>
             _atoms.Add(new Atom(top, bottom, elements));
@@ -53,6 +62,24 @@ namespace PdfLib.Html
         public void RepeatHeader(Mark from, Mark to, double top, double bottom, double end) =>
             _headers.Add(new Header(from, to, top, bottom, end));
 
+        /// <summary>Adds a box over or behind the content.</summary>
+        /// <param name="content">The box. It must not be used afterwards.</param>
+        /// <param name="x">Left edge.</param>
+        /// <param name="y">Upper edge.</param>
+        /// <param name="place">Height that is on the page on which the box is drawn.</param>
+        /// <param name="isOnPage">Whether <paramref name="y"/> is the distance from the top of that page.</param>
+        /// <param name="order">Higher ones cover lower ones, and negative ones are behind the content.</param>
+        public void AddLayer(Canvas content, double x, double y, double place, bool isOnPage, int order)
+        {
+            var elements = content.GetElements(x, 0);
+            foreach (var element in elements)
+                element.Y = -element.Y;
+            _layers.Add(new Layer(elements, y, place, isOnPage, order));
+        }
+
+        /// <summary>Keeps space free at the end of each page on which a block continues.</summary>
+        public void Reserve(double top, double bottom, double space) => _spaces.Add((top, bottom, space));
+
         /// <summary>
         /// Makes the content between two marks transparent, or transforms it around a point.
         /// </summary>
@@ -62,6 +89,11 @@ namespace PdfLib.Html
             {
                 foreach (var element in _atoms[i].Elements)
                     element.AddEffect(opacity, matrix, x - element.X, element.Y - y);
+            }
+            for (var i = from.Layers; i < to.Layers; i++)
+            {
+                foreach (var element in _layers[i].Elements)
+                    element.AddEffect(opacity, matrix, x - element.X, _layers[i].Y + element.Y - y);
             }
             for (var i = from.Decorations; i < to.Decorations; i++)
             {
@@ -91,6 +123,12 @@ namespace PdfLib.Html
                 _decorations.Add(decoration);
             }
             _keeps.AddRange(other._keeps);
+            foreach (var layer in other._layers)
+            {
+                foreach (var element in layer.Elements)
+                    element.X += x;
+                _layers.Add(layer);
+            }
         }
 
         /// <summary>Moves the content between two marks down.</summary>
@@ -113,6 +151,11 @@ namespace PdfLib.Html
             {
                 _headers[i].Shift(distance);
                 _headers[i].End += distance;
+            }
+            for (var i = from.Layers; i < to.Layers; i++)
+            {
+                _layers[i].Y += distance;
+                _layers[i].Place += distance;
             }
         }
 
@@ -142,7 +185,29 @@ namespace PdfLib.Html
                 }
             }
 
+            DrawLayers(page, _layers, left, top, top);
+
             return page.Elements;
+        }
+
+        /// <param name="page">The page to draw on.</param>
+        /// <param name="layers">The boxes.</param>
+        /// <param name="left">Distance from the left.</param>
+        /// <param name="top">PDF coordinate of the upper end of the content.</param>
+        /// <param name="pageTop">PDF coordinate of the upper end of the page.</param>
+        private static void DrawLayers(LayoutPage page, List<Layer> layers, double left, double top, double pageTop)
+        {
+            var behind = new List<LayoutElement>();
+            foreach (var layer in layers.OrderBy(layer => layer.Order))
+            {
+                foreach (var element in layer.Elements)
+                {
+                    element.X += left;
+                    element.Y = (layer.IsOnPage ? pageTop : top) - layer.Y - element.Y;
+                }
+                (layer.Order < 0 ? behind : page.Elements).AddRange(layer.Elements);
+            }
+            page.Elements.InsertRange(0, behind);
         }
 
         /// <summary>Cuts the canvas into pages.</summary>
@@ -150,7 +215,8 @@ namespace PdfLib.Html
         /// <param name="contentTop">PDF coordinate of the upper end of the content area.</param>
         /// <param name="contentHeight">Height of the content area.</param>
         /// <param name="maxPages">Number of pages after which an exception is thrown.</param>
-        public List<LayoutPage> Paginate(double contentLeft, double contentTop, double contentHeight, int maxPages)
+        /// <param name="pageTop">PDF coordinate from which the layers on pages are measured.</param>
+        public List<LayoutPage> Paginate(double contentLeft, double contentTop, double contentHeight, int maxPages, double pageTop)
         {
             foreach (var box in _decorations)
                 box.X += contentLeft;
@@ -169,9 +235,12 @@ namespace PdfLib.Html
                 .Where(index => _decorations[index].Bottom - _decorations[index].Top > Epsilon)
                 .OrderBy(index => _decorations[index].Top).ToList();
             _breaks.Sort();
+            var spaces = _spaces.OrderBy(space => space.Top).ToList();
+            var layers = _layers.OrderBy(layer => layer.Place).ToList();
 
             var pages = new List<LayoutPage>();
-            int atomIndex = 0, rangeIndex = 0, boxIndex = 0, breakIndex = 0, headerIndex = 0, repeated = 0;
+            int atomIndex = 0, rangeIndex = 0, boxIndex = 0, breakIndex = 0, headerIndex = 0, repeated = 0, spaceIndex = 0, layerIndex = 0;
+            var openSpaces = new List<(double Top, double Bottom, double Space)>();
             var openHeaders = new List<Header>();
             var active = new SortedSet<int>();
             double start = 0;
@@ -198,13 +267,21 @@ namespace PdfLib.Html
                         reserved += header.Bottom - header.Top;
                     }
                 }
-                var pageTop = contentTop - reserved;
+                var top = contentTop - reserved;
                 var end = start + contentHeight - reserved;
+
+                var limit = end;
+                for (; spaceIndex < spaces.Count && spaces[spaceIndex].Top < end - Epsilon; spaceIndex++)
+                    openSpaces.Add(spaces[spaceIndex]);
+                openSpaces.RemoveAll(space => space.Bottom <= start + Epsilon);
+                end -= Math.Min(openSpaces.Where(space => space.Bottom > end + Epsilon).Sum(space => space.Space), (end - start) / 2);
 
                 while (breakIndex < _breaks.Count && _breaks[breakIndex] <= start + Epsilon)
                     breakIndex++;
                 if (breakIndex < _breaks.Count && _breaks[breakIndex] < end)
                     end = _breaks[breakIndex];
+                if (breakIndex < _breaks.Count)
+                    limit = Math.Min(limit, _breaks[breakIndex]);
 
                 // Move the end up until it cuts nothing that has to stay whole
                 var candidates = new List<Area>();
@@ -220,9 +297,30 @@ namespace PdfLib.Html
 
                 for (; boxIndex < boxes.Count && _decorations[boxes[boxIndex]].Top < end - Epsilon; boxIndex++)
                     active.Add(boxes[boxIndex]);
+                var last = double.NegativeInfinity;
+                var hasOverhang = false;
+                var nextAtom = atomIndex;
+                for (; nextAtom < atoms.Count && atoms[nextAtom].Top < end - Epsilon; nextAtom++)
+                {
+                    last = atoms[nextAtom].Top;
+                    hasOverhang |= atoms[nextAtom].Bottom > end + Epsilon;
+                }
+                var nextLayer = layerIndex;
+                while (nextLayer < layers.Count && layers[nextLayer].Place < end - Epsilon)
+                    nextLayer++;
+                var closed = new HashSet<int>();
+                if (nextAtom > atomIndex && !hasOverhang)
+                {
+                    var following = Math.Min(nextAtom < atoms.Count ? atoms[nextAtom].Top : double.MaxValue, Math.Min(
+                        nextLayer < layers.Count ? layers[nextLayer].Place : double.MaxValue,
+                        boxIndex < boxes.Count ? _decorations[boxes[boxIndex]].Top : double.MaxValue));
+                    closed = CloseBoxes(active, end, limit, last, following);
+                }
+
                 foreach (var index in active)
                 {
                     var box = _decorations[index];
+                    var boxEnd = closed.Contains(index) ? Math.Max(end, box.Bottom) : end;
                     double extra = 0;
                     if (box.Top < start - Epsilon)
                     {
@@ -233,9 +331,9 @@ namespace PdfLib.Html
                                 extra += header.Bottom - header.Top;
                         }
                     }
-                    DrawBox(page, box, start, end, pageTop, extra);
+                    DrawBox(page, box, start, boxEnd, top, extra);
                 }
-                active.RemoveWhere(index => _decorations[index].Bottom <= end + Epsilon);
+                active.RemoveWhere(index => closed.Contains(index) || _decorations[index].Bottom <= end + Epsilon);
 
                 foreach (var (header, offset) in pageHeaders)
                 {
@@ -261,7 +359,7 @@ namespace PdfLib.Html
                     foreach (var element in atoms[atomIndex].Elements)
                     {
                         element.X += contentLeft;
-                        element.Y = pageTop - (element.Y - start);
+                        element.Y = top - (element.Y - start);
                         page.Elements.Add(element);
                     }
                 }
@@ -273,11 +371,41 @@ namespace PdfLib.Html
                 if (boxIndex < boxes.Count)
                     next = Math.Min(next, _decorations[boxes[boxIndex]].Top);
                 isOpen = active.Count > 0 || next < double.MaxValue;
+                var onPage = new List<Layer>();
+                for (; layerIndex < layers.Count && (!isOpen || layers[layerIndex].Place < end - Epsilon); layerIndex++)
+                    onPage.Add(layers[layerIndex]);
+                DrawLayers(page, onPage, contentLeft, top + start, pageTop);
                 start = active.Count > 0 || !isOpen ? end : Math.Max(end, next);
             }
             while (isOpen);
 
             return pages;
+        }
+
+        /// <summary>Ends boxes on a page if only empty space would be left of them on the next one.</summary>
+        /// <param name="active">Numbers of the boxes on the page, from the outside to the inside.</param>
+        /// <param name="end">End of the page.</param>
+        /// <param name="limit">Where boxes on the page may end.</param>
+        /// <param name="last">Top of the last content on the page.</param>
+        /// <param name="next">Top of the next content.</param>
+        /// <returns>Numbers of the boxes that were made smaller.</returns>
+        private HashSet<int> CloseBoxes(SortedSet<int> active, double end, double limit, double last, double next)
+        {
+            var closed = new HashSet<int>();
+            foreach (var index in active.Reverse())
+            {
+                var box = _decorations[index];
+                if (box.Bottom <= end + Epsilon)
+                    continue;
+                var isInvisible = box.Background == null && box.Borders.Keys.All(side => side == Side.Top);
+                // The boxes around one that stays open have to stay open as well.
+                if (last < box.Top - Epsilon || next < box.Bottom - Epsilon || (!isInvisible && box.Bottom - limit > MaxCut))
+                    break;
+                box.Bottom = Math.Min(box.Bottom, Math.Max(end, limit));
+                closed.Add(index);
+            }
+
+            return closed;
         }
 
         /// <param name="page">The page to draw on.</param>
@@ -314,10 +442,13 @@ namespace PdfLib.Html
                 elements.Add(area);
             }
 
-            if (isFirst && isLast && borders.Count == 4 && borders.Values.Distinct().Count() == 1)
+            // Dashes of a box with corners look better if each side starts and ends with one.
+            if (isFirst && isLast && borders.Count == 4 && borders.Values.Distinct().Count() == 1 &&
+                (borders[Side.Top].Dash == null || radii.Sum() > 0))
             {
                 var outline = LayoutElement.Outline(borders[Side.Top].Color, borders[Side.Top].Width, box.X, y, box.Width, height);
                 outline.Radii = radii;
+                outline.Dash = borders[Side.Top].Dash;
                 elements.Add(outline);
             }
             else if (borders.Count > 0)
@@ -347,7 +478,7 @@ namespace PdfLib.Html
             {
                 if (!borders.TryGetValue(side, out var border) || (side == Side.Top && !isFirst) || (side == Side.Bottom && !isLast))
                     continue;
-                var (width, color) = border;
+                var (width, color, dash) = border;
                 var half = width / 2;
                 var lower = y;
                 var length = height;
@@ -372,6 +503,9 @@ namespace PdfLib.Html
                 {
                     line = LayoutElement.Fill(color, (side == Side.Left ? box.X : box.X + box.Width) - half, lower, width, length);
                 }
+                line.Dash = dash;
+                line.IsVertical = side == Side.Left || side == Side.Right;
+                line.AlignsDashes = box.AlignsDashes;
                 if (radii.Length > 0)
                 {
                     line.Clip = new LayoutElement.ClipArea(box.X - widest - line.X, y - widest - line.Y,
@@ -384,12 +518,13 @@ namespace PdfLib.Html
         /// <summary>A place in the order of the content.</summary>
         internal readonly struct Mark
         {
-            public Mark(int atoms, int decorations, int keeps, int headers)
+            public Mark(int atoms, int decorations, int keeps, int headers, int layers)
             {
                 Atoms = atoms;
                 Decorations = decorations;
                 Keeps = keeps;
                 Headers = headers;
+                Layers = layers;
             }
 
             public int Atoms { get; }
@@ -400,8 +535,11 @@ namespace PdfLib.Html
 
             public int Headers { get; }
 
+            public int Layers { get; }
+
             public Mark Add(Mark other) => new Mark(
-                Atoms + other.Atoms, Decorations + other.Decorations, Keeps + other.Keeps, Headers + other.Headers);
+                Atoms + other.Atoms, Decorations + other.Decorations, Keeps + other.Keeps, Headers + other.Headers,
+                Layers + other.Layers);
         }
 
         private class Area
@@ -432,6 +570,29 @@ namespace PdfLib.Html
             }
 
             public List<LayoutElement> Elements { get; }
+        }
+
+        /// <summary>A box over the content.</summary>
+        private sealed class Layer
+        {
+            public Layer(List<LayoutElement> elements, double y, double place, bool isOnPage, int order)
+            {
+                Elements = elements;
+                Y = y;
+                Place = place;
+                IsOnPage = isOnPage;
+                Order = order;
+            }
+
+            public List<LayoutElement> Elements { get; }
+
+            public double Y { get; set; }
+
+            public double Place { get; set; }
+
+            public bool IsOnPage { get; }
+
+            public int Order { get; }
         }
 
         /// <summary>The header of a table, to repeat on the following pages.</summary>
