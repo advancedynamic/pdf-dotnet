@@ -136,6 +136,23 @@ namespace PdfLib.Writer
             return selected.Select(item => item.Target).ToList();
         }
 
+        /// <summary>Copies a value with everything it needs.</summary>
+        public PdfObject Copy(PdfObject value)
+        {
+            var copy = CopyValue(value, 1);
+            ProcessQueue();
+            return copy;
+        }
+
+        /// <summary>Gets the copy of an object, or null if it was not copied.</summary>
+        public PdfReference? GetCopy(PdfObject? source)
+        {
+            if (!(source is PdfReference reference))
+                return null;
+            return _mapping.TryGetValue(reference, out var copy) && !(copy is null) ? copy
+                : _copiedPages.TryGetValue(reference.ObjectNumber, out var page) ? page : null;
+        }
+
         private void ProcessQueue()
         {
             while (_queue.Count > 0)
@@ -233,7 +250,7 @@ namespace PdfLib.Writer
             var isField = source.Has("T") || source.Has("FT");
             foreach (var entry in source)
             {
-                if (_isComplete && IsSignatureEntry(source, entry))
+                if (IsSignatureEntry(source, entry))
                     continue;
                 if (entry.Key == "Kids" && isField && !_isComplete)
                 {

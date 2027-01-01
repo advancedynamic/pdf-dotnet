@@ -188,17 +188,17 @@ namespace PdfLib.Form
             // Background
             if (BackgroundColor.HasValue)
             {
-                sb.AppendLine($"{BackgroundColor.Value:F2} g");
-                sb.AppendLine($"0 0 {Width:F2} {Height:F2} re f");
+                sb.AppendLine(FormattableString.Invariant($"{BackgroundColor.Value:F2} g"));
+                sb.AppendLine(FormattableString.Invariant($"0 0 {Width:F2} {Height:F2} re f"));
             }
 
             // Border
             if (BorderColor.HasValue && BorderWidth > 0)
             {
-                sb.AppendLine($"{BorderColor.Value:F2} G");
-                sb.AppendLine($"{BorderWidth:F2} w");
+                sb.AppendLine(FormattableString.Invariant($"{BorderColor.Value:F2} G"));
+                sb.AppendLine(FormattableString.Invariant($"{BorderWidth:F2} w"));
                 var halfBorder = BorderWidth / 2;
-                sb.AppendLine($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S");
+                sb.AppendLine(FormattableString.Invariant($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S"));
             }
 
             // Text
@@ -210,8 +210,8 @@ namespace PdfLib.Form
 
                 sb.AppendLine("BT");
                 sb.AppendLine(GetDefaultAppearance());
-                sb.AppendLine($"{padding:F2} {textY:F2} Td");
-                sb.AppendLine($"({EscapeString(displayValue)}) Tj");
+                sb.AppendLine(FormattableString.Invariant($"{padding:F2} {textY:F2} Td"));
+                sb.AppendLine(FormattableString.Invariant($"({EscapeString(displayValue)}) Tj"));
                 sb.AppendLine("ET");
             }
 
@@ -225,12 +225,12 @@ namespace PdfLib.Form
 
             if (!string.IsNullOrEmpty(_value))
             {
-                dict.Set("V", PdfString.Literal(_value));
+                dict.Set("V", PdfString.FromText(_value));
             }
 
             if (DefaultValue != null)
             {
-                dict.Set("DV", PdfString.Literal(DefaultValue));
+                dict.Set("DV", PdfString.FromText(DefaultValue));
             }
 
             if (MaxLength.HasValue)

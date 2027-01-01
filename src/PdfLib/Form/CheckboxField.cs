@@ -127,24 +127,24 @@ namespace PdfLib.Form
             // Background
             if (BackgroundColor.HasValue)
             {
-                sb.AppendLine($"{BackgroundColor.Value:F2} g");
-                sb.AppendLine($"0 0 {Width:F2} {Height:F2} re f");
+                sb.AppendLine(FormattableString.Invariant($"{BackgroundColor.Value:F2} g"));
+                sb.AppendLine(FormattableString.Invariant($"0 0 {Width:F2} {Height:F2} re f"));
             }
 
             // Border
             if (BorderColor.HasValue && BorderWidth > 0)
             {
-                sb.AppendLine($"{BorderColor.Value:F2} G");
-                sb.AppendLine($"{BorderWidth:F2} w");
+                sb.AppendLine(FormattableString.Invariant($"{BorderColor.Value:F2} G"));
+                sb.AppendLine(FormattableString.Invariant($"{BorderWidth:F2} w"));
                 var halfBorder = BorderWidth / 2;
-                sb.AppendLine($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S");
+                sb.AppendLine(FormattableString.Invariant($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S"));
             }
 
             // Checkmark (using ZapfDingbats '4' character = checkmark)
             // Or draw a simple X/checkmark with lines
-            sb.AppendLine($"{TextColor:F2} g");
+            sb.AppendLine(FormattableString.Invariant($"{TextColor:F2} g"));
             sb.AppendLine("q");
-            sb.AppendLine($"{TextColor:F2} G");
+            sb.AppendLine(FormattableString.Invariant($"{TextColor:F2} G"));
             sb.AppendLine("2 w");
 
             // Draw checkmark path
@@ -156,9 +156,9 @@ namespace PdfLib.Form
             var x3 = Width - margin;
             var y3 = Height - margin;
 
-            sb.AppendLine($"{x1:F2} {y1:F2} m");
-            sb.AppendLine($"{x2:F2} {y2:F2} l");
-            sb.AppendLine($"{x3:F2} {y3:F2} l");
+            sb.AppendLine(FormattableString.Invariant($"{x1:F2} {y1:F2} m"));
+            sb.AppendLine(FormattableString.Invariant($"{x2:F2} {y2:F2} l"));
+            sb.AppendLine(FormattableString.Invariant($"{x3:F2} {y3:F2} l"));
             sb.AppendLine("S");
             sb.AppendLine("Q");
 
@@ -175,17 +175,17 @@ namespace PdfLib.Form
             // Background
             if (BackgroundColor.HasValue)
             {
-                sb.AppendLine($"{BackgroundColor.Value:F2} g");
-                sb.AppendLine($"0 0 {Width:F2} {Height:F2} re f");
+                sb.AppendLine(FormattableString.Invariant($"{BackgroundColor.Value:F2} g"));
+                sb.AppendLine(FormattableString.Invariant($"0 0 {Width:F2} {Height:F2} re f"));
             }
 
             // Border
             if (BorderColor.HasValue && BorderWidth > 0)
             {
-                sb.AppendLine($"{BorderColor.Value:F2} G");
-                sb.AppendLine($"{BorderWidth:F2} w");
+                sb.AppendLine(FormattableString.Invariant($"{BorderColor.Value:F2} G"));
+                sb.AppendLine(FormattableString.Invariant($"{BorderWidth:F2} w"));
                 var halfBorder = BorderWidth / 2;
-                sb.AppendLine($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S");
+                sb.AppendLine(FormattableString.Invariant($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S"));
             }
 
             return sb.ToString();

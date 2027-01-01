@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using PdfLib.Parser.Objects;
 
 namespace PdfLib.Security
 {
@@ -16,12 +17,6 @@ namespace PdfLib.Security
             0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
             0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
         };
-
-        // Characters of PDFDocEncoding that differ from ISO 8859-1: codes 18 to 1F, 80 to 9E and A0.
-        private const string LowSpecial = "\u02D8\u02C7\u02C6\u02D9\u02DD\u02DB\u02DA\u02DC";
-        private const string HighSpecial =
-            "\u2022\u2020\u2021\u2026\u2014\u2013\u0192\u2044\u2039\u203A\u2212\u2030\u201E\u201C\u201D\u2018" +
-            "\u2019\u201A\u2122\uFB01\uFB02\u0141\u0152\u0160\u0178\u017D\u0131\u0142\u0153\u0161\u017E";
 
         /// <summary>
         /// Gets the bytes that can stand for a password, the standard form first. Up to revision 4 that is
@@ -70,23 +65,7 @@ namespace PdfLib.Security
                 }
             }
 
-            var result = new byte[password.Length];
-            for (var i = 0; i < password.Length; i++)
-            {
-                var c = password[i];
-                if (c < 0x80 || (c > 0xA0 && c <= 0xFF && c != 0xAD))
-                    result[i] = (byte)c;
-                else if (c == '\u20AC')
-                    result[i] = 0xA0;
-                else if (LowSpecial.IndexOf(c) is var low && low >= 0)
-                    result[i] = (byte)(0x18 + low);
-                else if (HighSpecial.IndexOf(c) is var high && high >= 0)
-                    result[i] = (byte)(0x80 + high);
-                else
-                    return null;
-            }
-
-            return result;
+            return PdfDocEncoding.Encode(password);
         }
 
         /// <summary>Computes the key of a file from the user password (algorithm 2).</summary>

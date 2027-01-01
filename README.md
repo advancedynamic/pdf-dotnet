@@ -240,7 +240,8 @@ File.WriteAllBytes("rotated.pdf", writer.UpdateObject(page, changed).ToArray());
 ```
 
 Damaged files are repaired when they are read or rewritten, but not when they are signed or updated. Merging keeps
-pages with their links and annotations; form fields lose their connection to the form, and bookmarks are not copied.
+links, annotations, bookmarks, form fields and layers. A form field whose name is taken already gets a number, such as
+`name_2`.
 
 ### Change, Protect and Open Documents
 
@@ -272,6 +273,30 @@ are only a request to the reader.
 
 Rewriting a document removes the values of its signatures, and `Optimizer` refuses signed files. Watermarks are drawn
 behind the content, so a scanned page can hide them. Stamps can use the characters of the standard fonts only.
+
+### Forms
+
+```csharp
+using PdfLib.Document;
+using PdfLib.Form;
+
+var document = new PdfDocument();
+document.AddPage();
+document.Form.AddTextField("name").SetPosition(50, 700).SetSize(200, 20);
+document.Form.AddCheckbox("agree").SetPosition(50, 660);
+document.Save("form.pdf");
+
+new FormFiller(File.ReadAllBytes("form.pdf"))
+    .SetValue("name", "Alice")
+    .SetValue("agree", true)
+    .Save("filled.pdf");
+
+FormFlattener.FromFile("filled.pdf").Save("flat.pdf");
+```
+
+Filling and flattening append to the file, so the previous content is still in it. Text with characters that the
+standard fonts do not have is left to the reader when a form is filled, and cannot be flattened. Encrypted files, and
+files with damaged cross-reference data, are refused.
 
 ## Supported Frameworks
 

@@ -102,27 +102,7 @@ namespace PdfLib.Manipulation
         }
 
         /// <summary>Gets the content of a page, or null if it cannot be decoded.</summary>
-        public byte[]? GetContent(int number)
-        {
-            var contents = Reader.Resolve(GetPage(number).Dictionary.Get("Contents"));
-            var streams = contents is PdfArray array ? array.Select(item => Reader.Resolve(item)) : new[] { contents };
-            using var result = new MemoryStream();
-            try
-            {
-                foreach (var stream in streams.OfType<StreamSlice>())
-                {
-                    var data = Reader.Decode(stream);
-                    result.Write(data, 0, data.Length);
-                    result.WriteByte((byte)'\n');
-                }
-            }
-            catch (System.Exception e) when (e is Exception.PdfException || e is NotSupportedException || e is InvalidDataException)
-            {
-                return null;
-            }
-
-            return result.ToArray();
-        }
+        public byte[]? GetContent(int number) => Reader.GetContent(GetPage(number).Dictionary);
 
         /// <summary>Writes the whole document again after <paramref name="change"/> has worked on the new pages.</summary>
         public SplitResult Rewrite(Action<PdfWriter, IReadOnlyList<PdfDictionary>> change)

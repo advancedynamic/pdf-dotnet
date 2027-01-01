@@ -249,7 +249,7 @@ namespace PdfLib.Form
         /// </summary>
         public string GetDefaultAppearance()
         {
-            return $"/{FontName} {FontSize:F1} Tf {TextColor:F2} g";
+            return FormattableString.Invariant($"{PdfName.Create(FontName).ToPdfString()} {FontSize:F1} Tf {TextColor:F2} g");
         }
 
         /// <summary>
@@ -263,7 +263,7 @@ namespace PdfLib.Form
             dict.Set("Type", PdfName.Create("Annot"));
             dict.Set("Subtype", PdfName.Create("Widget"));
             dict.Set("FT", PdfName.Create(FieldType));
-            dict.Set("T", PdfString.Literal(Name));
+            dict.Set("T", PdfString.FromText(Name));
             dict.Set("Rect", GetRect());
 
             if (FieldFlags != FieldFlags.None)
@@ -285,7 +285,7 @@ namespace PdfLib.Form
 
             if (Tooltip != null)
             {
-                dict.Set("TU", PdfString.Literal(Tooltip));
+                dict.Set("TU", PdfString.FromText(Tooltip));
             }
 
             if (pageRef != null)

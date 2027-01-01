@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using PdfLib.Exception;
 using PdfLib.Parser.Objects;
@@ -347,6 +348,29 @@ namespace PdfLib.Parser
                 default:
                     return false;
             }
+        }
+
+        /// <summary>Gets the content of a page, or null if it cannot be decoded.</summary>
+        public byte[]? GetContent(PdfDictionary page)
+        {
+            var contents = Resolve(page.Get("Contents"));
+            var streams = contents is PdfArray array ? array.Select(Resolve) : new[] { contents };
+            using var result = new MemoryStream();
+            try
+            {
+                foreach (var stream in streams.OfType<StreamSlice>())
+                {
+                    var data = Decode(stream);
+                    result.Write(data, 0, data.Length);
+                    result.WriteByte((byte)'\n');
+                }
+            }
+            catch (System.Exception e) when (e is PdfException || e is NotSupportedException || e is InvalidDataException)
+            {
+                return null;
+            }
+
+            return result.ToArray();
         }
 
         /// <summary>Decodes a stream that has no filter, or only FlateDecode.</summary>

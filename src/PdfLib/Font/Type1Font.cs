@@ -148,6 +148,9 @@ namespace PdfLib.Font
         /// <inheritdoc/>
         public int GetCharWidth(char c)
         {
+            // Letters with an accent are as wide as without it.
+            if (c > '~' && !Metrics.GetWidths().ContainsKey(c))
+                c = c.ToString().Normalize(System.Text.NormalizationForm.FormD)[0];
             return Metrics.GetWidth(c);
         }
 

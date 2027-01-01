@@ -12,8 +12,8 @@ using PdfLib.Writer;
 namespace PdfLib.Manipulation
 {
     /// <summary>
-    /// PDF Merger - Combine multiple PDFs into one.
-    /// Properly copies page content streams, resources, fonts, and images.
+    /// Combines pages of several documents, with their bookmarks, form fields and layers.
+    /// Form fields whose name is taken by an earlier document get a number, such as "name_2".
     /// </summary>
     /// <example>
     /// <code>
@@ -129,12 +129,24 @@ namespace PdfLib.Manipulation
             writer.Root = writer.ReserveObject();
             var tree = writer.ReserveObject();
             var kids = new PdfArray();
+            var forms = new FormMerger(writer);
+            var outlines = new OutlineMerger(writer);
+            var layers = new LayerMerger(writer);
             foreach (var source in _sources)
             {
-                var copier = new ObjectCopier(DocumentReader.Open(source.Content), writer);
-                var pages = PageSelection.Resolve(source.Pages, copier.PageCount).Select(number => number - 1);
-                foreach (var page in copier.CopyPages(pages, tree))
+                var reader = DocumentReader.Open(source.Content);
+                var copier = new ObjectCopier(reader, writer);
+                var numbers = PageSelection.Resolve(source.Pages, copier.PageCount).ToList();
+                var pages = copier.CopyPages(numbers.Select(number => number - 1), tree);
+                foreach (var page in pages)
                     kids.Add(page);
+
+                var isComplete = numbers.Count == copier.PageCount && numbers.Distinct().Count() == numbers.Count;
+                var part = new MergeSource(reader, copier, writer, isComplete);
+                part.ReplaceNamedDestinations(pages);
+                forms.Add(part);
+                outlines.Add(part);
+                layers.Add(part);
             }
 
             if (kids.Count == 0)
@@ -149,6 +161,12 @@ namespace PdfLib.Manipulation
             var catalog = new PdfDictionary();
             catalog.Set("Type", PdfName.Create("Catalog"));
             catalog.Set("Pages", tree);
+            if (forms.Build() is { } form)
+                catalog.Set("AcroForm", form);
+            if (outlines.Build() is { } outline)
+                catalog.Set("Outlines", outline);
+            if (layers.Build() is { } properties)
+                catalog.Set("OCProperties", properties);
             writer.SetObject(writer.Root, catalog);
 
             var info = new PdfDictionary();
