@@ -151,14 +151,7 @@ namespace PdfLib.Document
         /// <summary>
         /// Formats a DateTime as a PDF date string.
         /// </summary>
-        public static string FormatPdfDate(DateTime date)
-        {
-            var offset = TimeZoneInfo.Local.GetUtcOffset(date);
-            var sign = offset >= TimeSpan.Zero ? '+' : '-';
-            var absOffset = offset.Duration();
-
-            return $"D:{date:yyyyMMddHHmmss}{sign}{absOffset.Hours:D2}'{absOffset.Minutes:D2}'";
-        }
+        public static string FormatPdfDate(DateTime date) => PdfDate.Format(date);
 
         /// <summary>
         /// Parses a PDF date string.

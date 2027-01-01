@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using PdfLib.Content;
 using PdfLib.Content.Image;
 using PdfLib.Font;
@@ -11,19 +12,31 @@ namespace PdfLib.Page
     internal sealed class PageResourceWriter
     {
         private readonly PdfWriter _writer;
+        private readonly bool _omitUnusedFonts;
         private readonly Dictionary<object, PdfReference> _references = new Dictionary<object, PdfReference>();
 
-        public PageResourceWriter(PdfWriter writer)
+        /// <param name="writer">The new file.</param>
+        /// <param name="omitUnusedFonts">
+        /// Leaves out fonts that the content does not name, such as the Helvetica that every page starts with. PDF/A does not
+        /// allow it, because it is not embedded.
+        /// </param>
+        public PageResourceWriter(PdfWriter writer, bool omitUnusedFonts = false)
         {
             _writer = writer;
+            _omitUnusedFonts = omitUnusedFonts;
         }
 
         /// <summary>Creates the resource dictionary for content.</summary>
         public PdfDictionary Write(ContentStream content)
         {
             var fonts = new PdfDictionary();
+            var text = _omitUnusedFonts ? content.GetString() : "";
             foreach (var font in content.GetFonts())
+            {
+                if (_omitUnusedFonts && !font.Value.IsEmbedded && !Regex.IsMatch(text, "/" + Regex.Escape(font.Key) + @"(?![^\s/<>\[\](){}%])"))
+                    continue;
                 fonts.Set(font.Key, WriteFont(font.Value));
+            }
 
             var images = new PdfDictionary();
             foreach (var image in content.GetImages())
@@ -53,7 +66,7 @@ namespace PdfLib.Page
             if (!_references.TryGetValue(key, out var reference))
             {
                 reference = font is IEmbeddableFont embeddable
-                    ? embeddable.WriteTo(_writer)
+                    ? embeddable.WriteTo(_writer.AddObject)
                     : _writer.AddObject(font.ToDictionary());
                 _references[key] = reference;
             }

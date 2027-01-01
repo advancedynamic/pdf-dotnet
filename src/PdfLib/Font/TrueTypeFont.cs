@@ -172,7 +172,7 @@ namespace PdfLib.Font
             return result.ToArray();
         }
 
-        PdfReference IEmbeddableFont.WriteTo(PdfWriter writer)
+        PdfReference IEmbeddableFont.WriteTo(Func<PdfObject, PdfReference> add)
         {
             SortedDictionary<int, (int Glyph, int CodePoint)> used;
             lock (_lock)
@@ -202,14 +202,16 @@ namespace PdfLib.Font
             descriptor.Set("CapHeight", PdfNumber.Int(CapHeight));
             descriptor.Set("XHeight", PdfNumber.Int(XHeight));
             descriptor.Set("StemV", PdfNumber.Int(Metrics.StemV));
-            descriptor.Set("FontFile2", writer.AddObject(programStream));
+            descriptor.Set("FontFile2", add(programStream));
             if (!mustEmbedAll)
             {
-                // Required by PDF/A-1. The subset has an entry for every lower glyph.
-                var set = new byte[last / 8 + 1];
-                for (var cid = 0; cid <= last; cid++)
+                // Required by PDF/A-1. The subset has an entry for every lower glyph, and the components of a glyph can be
+                // higher than all glyphs of the text.
+                var highest = Math.Max(last, _file.AddComponents(used.Values.Select(character => character.Glyph)).Last());
+                var set = new byte[highest / 8 + 1];
+                for (var cid = 0; cid <= highest; cid++)
                     set[cid / 8] |= (byte)(0x80 >> (cid % 8));
-                descriptor.Set("CIDSet", writer.AddObject(StreamWriter.CreateCompressedStream(set)));
+                descriptor.Set("CIDSet", add(StreamWriter.CreateCompressedStream(set)));
             }
 
             var system = new PdfDictionary();
@@ -221,11 +223,11 @@ namespace PdfLib.Font
             descendant.Set("Subtype", PdfName.Create("CIDFontType2"));
             descendant.Set("BaseFont", baseFont);
             descendant.Set("CIDSystemInfo", system);
-            descendant.Set("FontDescriptor", writer.AddObject(descriptor));
+            descendant.Set("FontDescriptor", add(descriptor));
             descendant.Set("DW", PdfNumber.Int(GetGlyphWidth(0)));
             descendant.Set("W", CreateWidths(used));
             descendant.Set("CIDToGIDMap", last >= _file.GlyphCount
-                ? writer.AddObject(StreamWriter.CreateCompressedStream(CreateGlyphMap(used, last)))
+                ? add(StreamWriter.CreateCompressedStream(CreateGlyphMap(used, last)))
                 : (PdfObject)PdfName.Create("Identity"));
 
             var font = new PdfDictionary();
@@ -233,9 +235,9 @@ namespace PdfLib.Font
             font.Set("Subtype", PdfName.Create("Type0"));
             font.Set("BaseFont", baseFont);
             font.Set("Encoding", PdfName.Create("Identity-H"));
-            font.Set("DescendantFonts", new PdfArray(writer.AddObject(descendant)));
-            font.Set("ToUnicode", writer.AddObject(StreamWriter.CreateCompressedStream(CreateUnicodeMap(used))));
-            return writer.AddObject(font);
+            font.Set("DescendantFonts", new PdfArray(add(descendant)));
+            font.Set("ToUnicode", add(StreamWriter.CreateCompressedStream(CreateUnicodeMap(used))));
+            return add(font);
         }
 
         /// <summary>

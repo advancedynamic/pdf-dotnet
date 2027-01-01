@@ -369,6 +369,29 @@ Helvetica, Times or Courier, which only have the characters of Western European 
 
 Files that exceed the `Limits` of the options (`OfficeLimits`) or have a DTD are refused.
 
+### PDF/A and Attachments
+
+`SetPdfA` writes a document as PDF/A-2b or PDF/A-3b, with XMP metadata and an sRGB output intent. This works for documents
+made page by page as well as for the result of the HTML and Office converters:
+
+```csharp
+using PdfLib.Archive;
+
+var document = PdfDocument.Create().SetTitle("Invoice 42").SetPdfA(PdfAConformance.PdfA3b).AddPage();
+document.GetPage(1).AddText("Invoice 42", 50, 750, new TextStyle(FontFactory.FromFile("Roboto-Regular.ttf"), 20));
+document.AttachFile(Attachment.FromFile("invoice.xml", "text/xml", AttachmentRelationship.Alternative));
+document.Save("invoice.pdf");
+```
+
+Anything that PDF/A does not allow throws a `PdfAException` with the reason. Most often that is a standard font, because
+all fonts have to be embedded, or a character that the font does not have. Form fields, CMYK colors and the `Table` class
+are not supported in this mode, and existing files are not converted. For the converters,
+register the fonts with `RegisterFont` and set `DefaultFontFamily` to one of them. Attachments need PDF/A-3b, or an ordinary PDF.
+
+`AttachmentAdder` in `PdfLib.Manipulation` attaches files to an existing document. When a PDF/A file is changed, its claim
+to conform to PDF/A is removed; only `Optimizer` keeps it. To sign such a file, give `PdfSigner` an embedded font with
+`SetFont()` or make the signature invisible with `SetFieldPosition(0, 0, 0, 0)`.
+
 ### Change, Protect and Open Documents
 
 `Stamper`, `Cropper`, `Rotator`, `PlaceholderReplacer` and `Optimizer` keep everything else in a document, such as

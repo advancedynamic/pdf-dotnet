@@ -61,7 +61,8 @@ namespace PdfLib.Security.Validation
             return true;
         }
 
-        private static Dictionary<string, string>? GetProperties(byte[] xmp)
+        /// <summary>Reads XMP, or gets null if it is damaged, too large, nested too deeply or has a document type.</summary>
+        public static XmlDocument? Load(byte[] xmp)
         {
             var length = xmp.Length;
             while (length > 0 && (xmp[length - 1] == 0 || xmp[length - 1] <= 32))
@@ -69,7 +70,7 @@ namespace PdfLib.Security.Validation
             if (length == 0 || length > MaxSize)
                 return null;
 
-            var document = new XmlDocument { XmlResolver = null };
+            var document = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
             var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
             try
             {
@@ -91,6 +92,13 @@ namespace PdfLib.Security.Validation
                 return null;
             }
 
+            return document;
+        }
+
+        private static Dictionary<string, string>? GetProperties(byte[] xmp)
+        {
+            if (!(Load(xmp) is { } document))
+                return null;
             var result = new Dictionary<string, string>();
             bool Add(XmlNode node)
             {
