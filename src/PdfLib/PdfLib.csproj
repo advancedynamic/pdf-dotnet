@@ -41,6 +41,10 @@
     <Compile Remove="Layout\**\*.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="PdfLib.Tests" />
+  </ItemGroup>
+
   <!-- BouncyCastle -->
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />

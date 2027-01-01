@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using PdfLib.Color;
 using PdfLib.Font;
+using PdfLib.Parser.Objects;
 
 namespace PdfLib.Content
 {
@@ -14,11 +15,18 @@ namespace PdfLib.Content
     /// </summary>
     public sealed class ContentStream
     {
+        private static readonly Type1Font DefaultFont = Type1Font.Helvetica();
+
         private readonly List<string> _operations = new List<string>();
         private readonly Dictionary<string, IFont> _fonts = new Dictionary<string, IFont>();
         private readonly Dictionary<string, object> _images = new Dictionary<string, object>();
         private int _fontIndex = 0;
+        private readonly SortedDictionary<int, double> _opacities = new SortedDictionary<int, double>();
+        private readonly Stack<(IFont?, double, double)> _states = new Stack<(IFont?, double, double)>();
         private int _imageIndex = 0;
+        private IFont? _font;
+        private double _fontSize;
+        private double _wordSpacing;
 
         /// <summary>
         /// Gets the content stream string.
@@ -33,7 +41,7 @@ namespace PdfLib.Content
         /// </summary>
         public byte[] GetBytes()
         {
-            return Encoding.ASCII.GetBytes(GetString());
+            return Encoding.GetEncoding("ISO-8859-1").GetBytes(GetString());
         }
 
         /// <summary>
@@ -57,11 +65,10 @@ namespace PdfLib.Content
         /// </summary>
         public string RegisterFont(IFont font)
         {
-            var name = font.Name;
-
             foreach (var kvp in _fonts)
             {
-                if (kvp.Value.Name == name)
+                // Different font files can have the same name
+                if (ReferenceEquals(kvp.Value, font) || (!font.IsEmbedded && !kvp.Value.IsEmbedded && kvp.Value.Name == font.Name))
                 {
                     return kvp.Key;
                 }
@@ -77,12 +84,52 @@ namespace PdfLib.Content
         /// </summary>
         public string RegisterImage(object image)
         {
+            foreach (var kvp in _images)
+            {
+                if (ReferenceEquals(kvp.Value, image))
+                {
+                    return kvp.Key;
+                }
+            }
+
             var resourceName = "Im" + (++_imageIndex);
             _images[resourceName] = image;
             return resourceName;
         }
 
+        /// <summary>
+        /// Gets the graphics states by the resource names used in the content.
+        /// </summary>
+        internal IEnumerable<KeyValuePair<string, PdfDictionary>> GetGraphicsStates()
+        {
+            foreach (var opacity in _opacities)
+            {
+                var state = new PdfDictionary();
+                state.Set("Type", PdfName.Create("ExtGState"));
+                state.Set("ca", PdfNumber.Real(opacity.Value));
+                state.Set("CA", PdfNumber.Real(opacity.Value));
+                yield return new KeyValuePair<string, PdfDictionary>(GetStateName(opacity.Key), state);
+            }
+        }
+
+        private static string GetStateName(int opacity) => "GS" + opacity.ToString(CultureInfo.InvariantCulture);
+
         // Graphics State Operators
+
+        /// <summary>
+        /// Makes everything transparent that is drawn until the graphics state is restored (gs).
+        /// </summary>
+        /// <param name="opacity">From 0, which is invisible, to 1.</param>
+        public ContentStream SetOpacity(double opacity)
+        {
+            if (!(opacity >= 0 && opacity <= 1))
+                throw new ArgumentOutOfRangeException(nameof(opacity), "Opacity must be between 0 and 1");
+
+            var key = (int)Math.Round(opacity * 1000, MidpointRounding.AwayFromZero);
+            _opacities[key] = key / 1000.0;
+            _operations.Add("/" + GetStateName(key) + " gs");
+            return this;
+        }
 
         /// <summary>
         /// Saves graphics state (q).
@@ -90,6 +137,7 @@ namespace PdfLib.Content
         public ContentStream SaveState()
         {
             _operations.Add("q");
+            _states.Push((_font, _fontSize, _wordSpacing));
             return this;
         }
 
@@ -99,6 +147,8 @@ namespace PdfLib.Content
         public ContentStream RestoreState()
         {
             _operations.Add("Q");
+            if (_states.Count > 0)
+                (_font, _fontSize, _wordSpacing) = _states.Pop();
             return this;
         }
 
@@ -107,9 +157,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream Transform(double a, double b, double c, double d, double e, double f)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture,
-                "{0:0.0000} {1:0.0000} {2:0.0000} {3:0.0000} {4:0.0000} {5:0.0000} cm",
-                a, b, c, d, e, f));
+            Add("cm", a, b, c, d, e, f);
             return this;
         }
 
@@ -145,7 +193,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetLineWidth(double width)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} w", width));
+            Add("w", width);
             return this;
         }
 
@@ -174,7 +222,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetMiterLimit(double limit)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} M", limit));
+            Add("M", limit);
             return this;
         }
 
@@ -186,10 +234,10 @@ namespace PdfLib.Content
             var patternParts = new List<string>();
             foreach (var v in pattern)
             {
-                patternParts.Add(v.ToString("0.0000", CultureInfo.InvariantCulture));
+                patternParts.Add(Format(v));
             }
             var patternStr = "[" + string.Join(" ", patternParts) + "]";
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1:0.0000} d", patternStr, phase));
+            _operations.Add(patternStr + " " + Format(phase) + " d");
             return this;
         }
 
@@ -229,7 +277,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream MoveTo(double x, double y)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} {1:0.0000} m", x, y));
+            Add("m", x, y);
             return this;
         }
 
@@ -238,7 +286,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream LineTo(double x, double y)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} {1:0.0000} l", x, y));
+            Add("l", x, y);
             return this;
         }
 
@@ -247,9 +295,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream CurveTo(double x1, double y1, double x2, double y2, double x3, double y3)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture,
-                "{0:0.0000} {1:0.0000} {2:0.0000} {3:0.0000} {4:0.0000} {5:0.0000} c",
-                x1, y1, x2, y2, x3, y3));
+            Add("c", x1, y1, x2, y2, x3, y3);
             return this;
         }
 
@@ -258,8 +304,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream CurveToV(double x2, double y2, double x3, double y3)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture,
-                "{0:0.0000} {1:0.0000} {2:0.0000} {3:0.0000} v", x2, y2, x3, y3));
+            Add("v", x2, y2, x3, y3);
             return this;
         }
 
@@ -268,8 +313,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream CurveToY(double x1, double y1, double x3, double y3)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture,
-                "{0:0.0000} {1:0.0000} {2:0.0000} {3:0.0000} y", x1, y1, x3, y3));
+            Add("y", x1, y1, x3, y3);
             return this;
         }
 
@@ -287,8 +331,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream Rectangle(double x, double y, double width, double height)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture,
-                "{0:0.0000} {1:0.0000} {2:0.0000} {3:0.0000} re", x, y, width, height));
+            Add("re", x, y, width, height);
             return this;
         }
 
@@ -411,7 +454,9 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetFont(string fontName, double size)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "/{0} {1:0.0000} Tf", fontName, size));
+            _operations.Add("/" + fontName + " " + Format(size) + " Tf");
+            _fonts.TryGetValue(fontName, out _font);
+            _fontSize = size;
             return this;
         }
 
@@ -420,9 +465,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetTextMatrix(double a, double b, double c, double d, double e, double f)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture,
-                "{0:0.0000} {1:0.0000} {2:0.0000} {3:0.0000} {4:0.0000} {5:0.0000} Tm",
-                a, b, c, d, e, f));
+            Add("Tm", a, b, c, d, e, f);
             return this;
         }
 
@@ -431,7 +474,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream MoveTextPosition(double tx, double ty)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} {1:0.0000} Td", tx, ty));
+            Add("Td", tx, ty);
             return this;
         }
 
@@ -440,7 +483,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream MoveTextPositionWithLeading(double tx, double ty)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} {1:0.0000} TD", tx, ty));
+            Add("TD", tx, ty);
             return this;
         }
 
@@ -458,7 +501,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetCharacterSpacing(double spacing)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} Tc", spacing));
+            Add("Tc", spacing);
             return this;
         }
 
@@ -467,7 +510,8 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetWordSpacing(double spacing)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} Tw", spacing));
+            Add("Tw", spacing);
+            _wordSpacing = spacing;
             return this;
         }
 
@@ -476,7 +520,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetHorizontalScaling(double scale)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} Tz", scale));
+            Add("Tz", scale);
             return this;
         }
 
@@ -485,7 +529,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetTextLeading(double leading)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} TL", leading));
+            Add("TL", leading);
             return this;
         }
 
@@ -494,7 +538,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream SetTextRise(double rise)
         {
-            _operations.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0000} Ts", rise));
+            Add("Ts", rise);
             return this;
         }
 
@@ -513,8 +557,7 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream ShowText(string text)
         {
-            var escaped = EscapeString(text);
-            _operations.Add("(" + escaped + ") Tj");
+            _operations.Add(NeedsWordSpacing(text) ? "[" + EncodeWords(text) + "] TJ" : EncodeText(text) + " Tj");
             return this;
         }
 
@@ -528,11 +571,11 @@ namespace PdfLib.Content
             {
                 if (item is string s)
                 {
-                    parts.Add("(" + EscapeString(s) + ")");
+                    parts.Add(NeedsWordSpacing(s) ? EncodeWords(s) : EncodeText(s));
                 }
                 else if (item is double d)
                 {
-                    parts.Add(d.ToString("0.0000", CultureInfo.InvariantCulture));
+                    parts.Add(Format(d));
                 }
                 else if (item is int i)
                 {
@@ -540,7 +583,7 @@ namespace PdfLib.Content
                 }
                 else if (item is float f)
                 {
-                    parts.Add(f.ToString("0.0000", CultureInfo.InvariantCulture));
+                    parts.Add(Format(f));
                 }
             }
             _operations.Add("[" + string.Join(" ", parts) + "] TJ");
@@ -552,8 +595,9 @@ namespace PdfLib.Content
         /// </summary>
         public ContentStream ShowTextOnNextLine(string text)
         {
-            var escaped = EscapeString(text);
-            _operations.Add("(" + escaped + ") '");
+            if (NeedsWordSpacing(text))
+                return NextLine().ShowText(text);
+            _operations.Add(EncodeText(text) + " '");
             return this;
         }
 
@@ -656,37 +700,77 @@ namespace PdfLib.Content
         /// <summary>
         /// Escapes special characters in a PDF string.
         /// </summary>
-        private static string EscapeString(string text)
+        private void Add(string name, params double[] operands)
         {
-            var sb = new StringBuilder(text.Length);
-            foreach (var c in text)
+            var operation = new StringBuilder();
+            foreach (var operand in operands)
             {
-                switch (c)
-                {
-                    case '\\':
-                        sb.Append("\\\\");
-                        break;
-                    case '(':
-                        sb.Append("\\(");
-                        break;
-                    case ')':
-                        sb.Append("\\)");
-                        break;
-                    case '\r':
-                        sb.Append("\\r");
-                        break;
-                    case '\n':
-                        sb.Append("\\n");
-                        break;
-                    case '\t':
-                        sb.Append("\\t");
-                        break;
-                    default:
-                        sb.Append(c);
-                        break;
-                }
+                operation.Append(Format(operand)).Append(' ');
             }
-            return sb.ToString();
+            _operations.Add(operation.Append(name).ToString());
+        }
+
+        private static string Format(double number)
+        {
+            if (double.IsNaN(number) || double.IsInfinity(number))
+            {
+                throw new ArgumentException("Content streams cannot contain infinite numbers or NaN");
+            }
+            return number.ToString("0.0000", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// Writes text in the encoding of the current font.
+        /// </summary>
+        private string EncodeText(string text)
+        {
+            if (_font is IEmbeddableFont embeddable)
+            {
+                var hex = new StringBuilder("<");
+                foreach (var code in embeddable.EncodeText(text))
+                {
+                    hex.Append(code.ToString("x2", CultureInfo.InvariantCulture));
+                }
+                return hex.Append('>').ToString();
+            }
+
+            var codes = (_font as Type1Font ?? DefaultFont).EncodeText(text);
+            var result = new StringBuilder("(", codes.Length + 2);
+            foreach (var code in codes)
+            {
+                if (code == '\\' || code == '(' || code == ')')
+                {
+                    result.Append('\\');
+                }
+                result.Append((char)code);
+            }
+            return result.Append(')').ToString();
+        }
+
+        /// <summary>
+        /// Checks if spaces need their width in the text, because viewers apply word spacing only to codes of one byte.
+        /// </summary>
+        private bool NeedsWordSpacing(string text) =>
+            _font is IEmbeddableFont && _wordSpacing != 0 && _fontSize != 0 && text.IndexOf(' ') >= 0;
+
+        /// <summary>
+        /// Encodes text as elements of a TJ array with word spacing after each space.
+        /// </summary>
+        private string EncodeWords(string text)
+        {
+            var adjustment = Format(-1000 * _wordSpacing / _fontSize);
+            var words = text.Split(' ');
+            var parts = new List<string>();
+            for (var i = 0; i < words.Length - 1; i++)
+            {
+                parts.Add(EncodeText(words[i] + " "));
+                parts.Add(adjustment);
+            }
+            if (words[words.Length - 1].Length > 0)
+            {
+                parts.Add(EncodeText(words[words.Length - 1]));
+            }
+            return string.Join(" ", parts);
         }
     }
 }

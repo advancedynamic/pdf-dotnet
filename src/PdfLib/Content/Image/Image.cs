@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.IO.Compression;
 using PdfLib.Parser.Objects;
 
 namespace PdfLib.Content.Image
@@ -45,6 +44,9 @@ namespace PdfLib.Content.Image
         /// </summary>
         public const string FilterAscii85 = "ASCII85Decode";
 
+        private const int MaxDimension = 65535;
+        private const long MaxPixels = 100_000_000;
+
         private readonly int _width;
         private readonly int _height;
         private readonly int _bitsPerComponent;
@@ -52,6 +54,7 @@ namespace PdfLib.Content.Image
         private readonly byte[] _data;
         private readonly string _filter;
         private byte[] _softMask;
+        private int _softMaskBits = 8;
         private int[] _decode;
 
         private Image(int width, int height, int bitsPerComponent, string colorSpace, byte[] data, string filter = "")
@@ -65,29 +68,39 @@ namespace PdfLib.Content.Image
         }
 
         /// <summary>
-        /// Creates an image from raw pixel data.
+        /// Creates an image from raw pixel data. Each row starts at a full byte.
         /// </summary>
+        /// <exception cref="ArgumentException">The amount of data does not match the dimensions.</exception>
         public static Image FromRawData(byte[] data, int width, int height, string colorSpace = ColorSpaceRgb, int bitsPerComponent = 8)
         {
+            CheckDimensions(width, height);
+            var components = colorSpace == ColorSpaceGray ? 1 : colorSpace == ColorSpaceRgb ? 3 : colorSpace == ColorSpaceCmyk ? 4
+                : throw new ArgumentException($"Unsupported color space: {colorSpace}");
+            if (Array.IndexOf(new[] { 1, 2, 4, 8, 16 }, bitsPerComponent) < 0)
+            {
+                throw new ArgumentException($"Unsupported bits per component: {bitsPerComponent}");
+            }
+
+            var expected = ((long)width * components * bitsPerComponent + 7) / 8 * height;
+            if (data.Length != expected)
+            {
+                throw new ArgumentException($"Image data has {data.Length} bytes, but its dimensions require {expected}");
+            }
+
             return new Image(width, height, bitsPerComponent, colorSpace, data, FilterNone);
         }
 
         /// <summary>
         /// Creates an image from JPEG data (already compressed).
         /// </summary>
+        /// <exception cref="ArgumentException">The header is damaged or PDF does not support this kind of JPEG.</exception>
         public static Image FromJpegData(byte[] jpegData)
         {
-            var info = ParseJpegHeader(jpegData);
+            var (width, height, colorSpace, isAdobe) = ParseJpegHeader(jpegData);
+            var image = new Image(width, height, 8, colorSpace, jpegData, FilterDct);
 
-            var image = new Image(
-                info.Width,
-                info.Height,
-                info.BitsPerComponent,
-                info.ColorSpace,
-                jpegData,
-                FilterDct);
-
-            if (info.ColorSpace == ColorSpaceCmyk)
+            // Adobe applications store CMYK values inverted
+            if (colorSpace == ColorSpaceCmyk && isAdobe)
             {
                 image._decode = new[] { 1, 0, 1, 0, 1, 0, 1, 0 };
             }
@@ -96,26 +109,34 @@ namespace PdfLib.Content.Image
         }
 
         /// <summary>
-        /// Creates an image from PNG data.
+        /// Creates an image from PNG data. Palettes are resolved to RGB, transparency becomes a soft mask.
         /// </summary>
+        /// <exception cref="ArgumentException">The data is damaged or interlaced.</exception>
         public static Image FromPngData(byte[] pngData)
         {
-            var info = ParsePngHeader(pngData);
+            var decoder = new PngDecoder(pngData);
+            var (colors, alpha) = decoder.Decode();
 
-            var image = new Image(
-                info.Width,
-                info.Height,
-                info.BitsPerComponent,
-                info.ColorSpace,
-                info.Data,
-                FilterFlate);
-
-            if (info.SoftMask != null)
+            return new Image(decoder.Width, decoder.Height, decoder.BitsPerComponent, decoder.ColorSpace, colors, FilterFlate)
             {
-                image._softMask = info.SoftMask;
-            }
+                _softMask = alpha,
+                _softMaskBits = decoder.AlphaBits,
+            };
+        }
 
-            return image;
+        /// <summary>
+        /// Rejects dimensions that are empty or not reasonable to process.
+        /// </summary>
+        internal static void CheckDimensions(long width, long height)
+        {
+            if (width < 1 || height < 1)
+            {
+                throw new ArgumentException($"Invalid image dimensions: {width} x {height}");
+            }
+            if (width > MaxDimension || height > MaxDimension || width * height > MaxPixels)
+            {
+                throw new ArgumentException($"Image is too large: {width} x {height}");
+            }
         }
 
         /// <summary>
@@ -181,12 +202,8 @@ namespace PdfLib.Content.Image
 
             if (filter == FilterNone)
             {
-                var compressed = Compress(data);
-                if (compressed != null)
-                {
-                    data = compressed;
-                    filter = FilterFlate;
-                }
+                data = Writer.StreamWriter.FlateEncode(data);
+                filter = FilterFlate;
             }
 
             if (!string.IsNullOrEmpty(filter))
@@ -204,7 +221,7 @@ namespace PdfLib.Content.Image
                 dict.Set("Decode", decodeArray);
             }
 
-            return new PdfStream(dict, data);
+            return new PdfStream(dict, data, true);
         }
 
         /// <summary>
@@ -222,370 +239,97 @@ namespace PdfLib.Content.Image
             dict.Set("Subtype", PdfName.Create("Image"));
             dict.Set("Width", PdfNumber.FromInt(_width));
             dict.Set("Height", PdfNumber.FromInt(_height));
-            dict.Set("BitsPerComponent", PdfNumber.FromInt(_bitsPerComponent));
+            dict.Set("BitsPerComponent", PdfNumber.FromInt(_softMaskBits));
             dict.Set("ColorSpace", PdfName.Create("DeviceGray"));
             dict.Set("Filter", PdfName.Create(FilterFlate));
 
-            return new PdfStream(dict, _softMask);
+            return new PdfStream(dict, _softMask, true);
         }
 
-        private static byte[] Compress(byte[] data)
-        {
-            using (var output = new MemoryStream())
-            {
-                // Write zlib header
-                output.WriteByte(0x78);
-                output.WriteByte(0x9C);
-
-                using (var deflate = new DeflateStream(output, CompressionLevel.Optimal, true))
-                {
-                    deflate.Write(data, 0, data.Length);
-                }
-
-                // Calculate Adler-32 checksum
-                var adler = ComputeAdler32(data);
-                output.WriteByte((byte)((adler >> 24) & 0xFF));
-                output.WriteByte((byte)((adler >> 16) & 0xFF));
-                output.WriteByte((byte)((adler >> 8) & 0xFF));
-                output.WriteByte((byte)(adler & 0xFF));
-
-                return output.ToArray();
-            }
-        }
-
-        private static uint ComputeAdler32(byte[] data)
-        {
-            uint a = 1, b = 0;
-            foreach (var bt in data)
-            {
-                a = (a + bt) % 65521;
-                b = (b + a) % 65521;
-            }
-            return (b << 16) | a;
-        }
-
-        private static JpegInfo ParseJpegHeader(byte[] data)
+        private static (int Width, int Height, string ColorSpace, bool IsAdobe) ParseJpegHeader(byte[] data)
         {
             if (data.Length < 2 || data[0] != 0xFF || data[1] != 0xD8)
             {
                 throw new ArgumentException("Invalid JPEG data");
             }
 
-            var pos = 2;
-            var len = data.Length;
-
-            while (pos < len)
+            var position = 2;
+            var isAdobe = false;
+            while (position + 4 <= data.Length)
             {
-                if (data[pos] != 0xFF)
+                if (data[position] != 0xFF)
                 {
                     throw new ArgumentException("Invalid JPEG marker");
                 }
-
-                var marker = data[pos + 1];
-                pos += 2;
-
-                // Start of Frame markers
-                if ((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) ||
-                    (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF))
+                // Markers may be preceded by any number of fill bytes
+                if (data[position + 1] == 0xFF)
                 {
-                    var bitsPerComponent = data[pos + 2];
-                    var height = (data[pos + 3] << 8) | data[pos + 4];
-                    var width = (data[pos + 5] << 8) | data[pos + 6];
-                    var components = data[pos + 7];
-
-                    string colorSpace;
-                    switch (components)
-                    {
-                        case 1:
-                            colorSpace = ColorSpaceGray;
-                            break;
-                        case 3:
-                            colorSpace = ColorSpaceRgb;
-                            break;
-                        case 4:
-                            colorSpace = ColorSpaceCmyk;
-                            break;
-                        default:
-                            throw new ArgumentException($"Unsupported JPEG components: {components}");
-                    }
-
-                    return new JpegInfo
-                    {
-                        Width = width,
-                        Height = height,
-                        BitsPerComponent = bitsPerComponent,
-                        ColorSpace = colorSpace
-                    };
-                }
-
-                // Skip marker
-                if (marker == 0xD8 || marker == 0xD9 || (marker >= 0xD0 && marker <= 0xD7))
-                {
+                    position++;
                     continue;
                 }
 
-                // Read segment length
-                var segmentLength = (data[pos] << 8) | data[pos + 1];
-                pos += segmentLength;
+                var marker = data[position + 1];
+                position += 2;
+                if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8))
+                {
+                    continue;
+                }
+                if (marker == 0xD9 || marker == 0xDA)
+                {
+                    break; // End of image or start of pixel data
+                }
+
+                var length = (data[position] << 8) | data[position + 1];
+                if (length < 2 || length > data.Length - position)
+                {
+                    throw new ArgumentException("JPEG segment exceeds the data");
+                }
+                var start = position + 2;
+                var size = length - 2;
+                position += length;
+
+                if (marker == 0xEE && size >= 5 && System.Text.Encoding.ASCII.GetString(data, start, 5) == "Adobe")
+                {
+                    isAdobe = true;
+                }
+
+                // Start of frame (0xC4, 0xC8 and 0xCC have other meanings)
+                if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
+                {
+                    var (width, height, colorSpace) = ParseJpegFrame(marker, data, start, size);
+                    return (width, height, colorSpace, isAdobe);
+                }
             }
 
             throw new ArgumentException("Could not parse JPEG header");
         }
 
-        private static PngInfo ParsePngHeader(byte[] data)
+        private static (int Width, int Height, string ColorSpace) ParseJpegFrame(int marker, byte[] data, int start, int size)
         {
-            // Check PNG signature
-            if (data.Length < 8 || data[0] != 0x89 || data[1] != 'P' || data[2] != 'N' || data[3] != 'G')
+            if (marker > 0xC2)
             {
-                throw new ArgumentException("Invalid PNG data");
+                throw new ArgumentException("Lossless and arithmetic JPEG data is not supported");
+            }
+            if (size < 6 || size < 6 + 3 * data[start + 5])
+            {
+                throw new ArgumentException("JPEG frame header is truncated");
+            }
+            if (data[start] != 8)
+            {
+                throw new ArgumentException($"Unsupported JPEG precision: {data[start]} bits");
             }
 
-            var pos = 8;
-            var len = data.Length;
+            var height = (data[start + 1] << 8) | data[start + 2];
+            var width = (data[start + 3] << 8) | data[start + 4];
+            CheckDimensions(width, height);
 
-            var width = 0;
-            var height = 0;
-            var bitDepth = 0;
-            var colorType = 0;
-            var interlace = 0;
-
-            using (var idatStream = new MemoryStream())
+            switch (data[start + 5])
             {
-                byte[] palette = null;
-                byte[] transparency = null;
-
-                while (pos < len)
-                {
-                    var chunkLength = (data[pos] << 24) | (data[pos + 1] << 16) | (data[pos + 2] << 8) | data[pos + 3];
-                    var chunkType = System.Text.Encoding.ASCII.GetString(data, pos + 4, 4);
-
-                    switch (chunkType)
-                    {
-                        case "IHDR":
-                            width = (data[pos + 8] << 24) | (data[pos + 9] << 16) | (data[pos + 10] << 8) | data[pos + 11];
-                            height = (data[pos + 12] << 24) | (data[pos + 13] << 16) | (data[pos + 14] << 8) | data[pos + 15];
-                            bitDepth = data[pos + 16];
-                            colorType = data[pos + 17];
-                            interlace = data[pos + 20];
-                            break;
-
-                        case "PLTE":
-                            palette = new byte[chunkLength];
-                            Array.Copy(data, pos + 8, palette, 0, chunkLength);
-                            break;
-
-                        case "tRNS":
-                            transparency = new byte[chunkLength];
-                            Array.Copy(data, pos + 8, transparency, 0, chunkLength);
-                            break;
-
-                        case "IDAT":
-                            idatStream.Write(data, pos + 8, chunkLength);
-                            break;
-
-                        case "IEND":
-                            goto endOfChunks;
-                    }
-
-                    pos += 12 + chunkLength;
-                }
-
-            endOfChunks:
-
-                if (interlace != 0)
-                {
-                    throw new ArgumentException("Interlaced PNGs are not supported");
-                }
-
-                // Decompress image data
-                var compressedData = idatStream.ToArray();
-                var rawData = Decompress(compressedData);
-
-                // Decode PNG data
-                return DecodePngData(rawData, width, height, bitDepth, colorType, palette, transparency);
+                case 1: return (width, height, ColorSpaceGray);
+                case 3: return (width, height, ColorSpaceRgb);
+                case 4: return (width, height, ColorSpaceCmyk);
+                default: throw new ArgumentException($"Unsupported JPEG components: {data[start + 5]}");
             }
-        }
-
-        private static byte[] Decompress(byte[] data)
-        {
-            // Skip zlib header (2 bytes)
-            using (var input = new MemoryStream(data, 2, data.Length - 2))
-            using (var deflate = new DeflateStream(input, CompressionMode.Decompress))
-            using (var output = new MemoryStream())
-            {
-                deflate.CopyTo(output);
-                return output.ToArray();
-            }
-        }
-
-        private static PngInfo DecodePngData(byte[] rawData, int width, int height, int bitDepth, int colorType, byte[] palette, byte[] transparency)
-        {
-            int channels;
-            switch (colorType)
-            {
-                case 0: channels = 1; break; // Grayscale
-                case 2: channels = 3; break; // RGB
-                case 3: channels = 1; break; // Indexed
-                case 4: channels = 2; break; // Grayscale + Alpha
-                case 6: channels = 4; break; // RGBA
-                default: throw new ArgumentException($"Unsupported PNG color type: {colorType}");
-            }
-
-            var bitsPerPixel = channels * bitDepth;
-            var bytesPerPixel = (int)Math.Ceiling(bitsPerPixel / 8.0);
-            var bytesPerRow = (int)Math.Ceiling(width * bitsPerPixel / 8.0);
-
-            using (var decodedStream = new MemoryStream())
-            using (var alphaStream = new MemoryStream())
-            {
-                var prevRow = new byte[bytesPerRow];
-                var pos = 0;
-
-                for (var y = 0; y < height; y++)
-                {
-                    var filterType = rawData[pos];
-                    var row = new byte[bytesPerRow];
-                    Array.Copy(rawData, pos + 1, row, 0, bytesPerRow);
-                    pos += 1 + bytesPerRow;
-
-                    row = ApplyPngFilter(filterType, row, prevRow, bytesPerPixel);
-                    prevRow = row;
-
-                    switch (colorType)
-                    {
-                        case 0:
-                        case 2:
-                        case 3:
-                            decodedStream.Write(row, 0, row.Length);
-                            break;
-
-                        case 4: // Grayscale + Alpha
-                            for (var x = 0; x < width; x++)
-                            {
-                                var offset = x * 2;
-                                decodedStream.WriteByte(row[offset]);
-                                alphaStream.WriteByte(row[offset + 1]);
-                            }
-                            break;
-
-                        case 6: // RGBA
-                            for (var x = 0; x < width; x++)
-                            {
-                                var offset = x * 4;
-                                decodedStream.Write(row, offset, 3);
-                                alphaStream.WriteByte(row[offset + 3]);
-                            }
-                            break;
-                    }
-                }
-
-                var decodedData = decodedStream.ToArray();
-
-                // Determine color space
-                string colorSpace;
-                switch (colorType)
-                {
-                    case 0:
-                    case 4:
-                        colorSpace = ColorSpaceGray;
-                        break;
-                    default:
-                        colorSpace = ColorSpaceRgb;
-                        break;
-                }
-
-                // Expand indexed color
-                if (colorType == 3 && palette != null)
-                {
-                    using (var expandedStream = new MemoryStream())
-                    {
-                        foreach (var index in decodedData)
-                        {
-                            var paletteIndex = index * 3;
-                            expandedStream.Write(palette, paletteIndex, 3);
-                        }
-                        decodedData = expandedStream.ToArray();
-                    }
-                }
-
-                // Compress for PDF
-                var compressedData = Compress(decodedData);
-
-                var result = new PngInfo
-                {
-                    Width = width,
-                    Height = height,
-                    BitsPerComponent = bitDepth,
-                    ColorSpace = colorSpace,
-                    Data = compressedData
-                };
-
-                if (alphaStream.Length > 0)
-                {
-                    result.SoftMask = Compress(alphaStream.ToArray());
-                }
-
-                return result;
-            }
-        }
-
-        private static byte[] ApplyPngFilter(int filterType, byte[] row, byte[] prevRow, int bytesPerPixel)
-        {
-            var len = row.Length;
-            var result = new byte[len];
-
-            for (var i = 0; i < len; i++)
-            {
-                var x = row[i];
-                var a = i >= bytesPerPixel ? result[i - bytesPerPixel] : 0;
-                var b = prevRow[i];
-                var c = i >= bytesPerPixel ? prevRow[i - bytesPerPixel] : 0;
-
-                int value;
-                switch (filterType)
-                {
-                    case 0: value = x; break; // None
-                    case 1: value = x + a; break; // Sub
-                    case 2: value = x + b; break; // Up
-                    case 3: value = x + (a + b) / 2; break; // Average
-                    case 4: value = x + PaethPredictor(a, b, c); break; // Paeth
-                    default: value = x; break;
-                }
-
-                result[i] = (byte)(value & 0xFF);
-            }
-
-            return result;
-        }
-
-        private static int PaethPredictor(int a, int b, int c)
-        {
-            var p = a + b - c;
-            var pa = Math.Abs(p - a);
-            var pb = Math.Abs(p - b);
-            var pc = Math.Abs(p - c);
-
-            if (pa <= pb && pa <= pc) return a;
-            if (pb <= pc) return b;
-            return c;
-        }
-
-        private class JpegInfo
-        {
-            public int Width;
-            public int Height;
-            public int BitsPerComponent;
-            public string ColorSpace;
-        }
-
-        private class PngInfo
-        {
-            public int Width;
-            public int Height;
-            public int BitsPerComponent;
-            public string ColorSpace;
-            public byte[] Data;
-            public byte[] SoftMask;
         }
     }
 }

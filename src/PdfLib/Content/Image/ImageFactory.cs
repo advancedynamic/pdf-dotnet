@@ -93,6 +93,7 @@ namespace PdfLib.Content.Image
         /// </summary>
         public static Image Placeholder(int width, int height, byte red = 200, byte green = 200, byte blue = 200)
         {
+            Image.CheckDimensions(width, height);
             var data = new byte[width * height * 3];
             for (var i = 0; i < data.Length; i += 3)
             {

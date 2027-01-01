@@ -167,6 +167,36 @@ var pdf = PdfDocument.Create()
     .Save("custom-page.pdf");
 ```
 
+### Fonts, Images and Links
+
+The standard fonts cover the characters of Windows-1252. For everything else, load a TrueType font: it is embedded
+with the characters that are used. Fonts whose license forbids embedding are refused.
+
+```csharp
+using PdfLib.Content.Image;
+using PdfLib.Content.Text;
+using PdfLib.Document;
+using PdfLib.Font;
+using PdfLib.Page;
+
+var font = FontFactory.FromFile("NotoSans-Regular.ttf");
+var page = new Page(PageSize.A4());
+
+page.AddText("Ünïcode: Привет, Ελλάδα", 50, 750, new TextStyle(font, 18))
+    .AddText("Times, €", 50, 720, new TextStyle(FontFactory.TimesRoman(), 12))
+    .DrawImage(ImageFactory.FromFile("logo.png"), 50, 600, width: 120)
+    .AddLink(50, 600, 120, 60, "https://example.com/");
+
+// Graphics has the other drawing operations, here with transparency
+page.Graphics.SaveState()
+    .SetOpacity(0.5)
+    .Rectangle(50, 400, 200, 100)
+    .Fill()
+    .RestoreState();
+
+new PdfDocument().AddPageObject(page).Save("drawing.pdf");
+```
+
 ### Page Sizes
 
 ```csharp
