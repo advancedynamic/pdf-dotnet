@@ -20,6 +20,7 @@ using Org.BouncyCastle.Utilities;
 using Org.BouncyCastle.Utilities.Collections;
 using Org.BouncyCastle.X509;
 using Org.BouncyCastle.X509.Store;
+using PdfLib.Security.Experimental;
 using PdfLib.Security.Validation;
 using BcX509Certificate = Org.BouncyCastle.X509.X509Certificate;
 using SecurityException = PdfLib.Exception.SecurityException;
@@ -130,6 +131,13 @@ namespace PdfLib.Security
         public CertificateInfo? Certificate { get; set; }
 
         /// <summary>
+        /// EXPERIMENTAL: gets the state of the ML-DSA layer. Null if it was not checked: for timestamps, and always
+        /// unless <see cref="MlDsa.Enable"/> was called. In hybrid mode all other properties describe the ordinary
+        /// signature, whatever the state of this layer.
+        /// </summary>
+        public PostQuantumResult? PostQuantum { get; internal set; }
+
+        /// <summary>
         /// Gets any validation errors.
         /// </summary>
         public List<string> Errors { get; } = new List<string>();
@@ -166,6 +174,7 @@ namespace PdfLib.Security
             "1.3.6.1.4.1.311.10.3.12", // Microsoft document signing
         };
 
+        private readonly bool _checksMlDsa = MlDsa.IsEnabled;
         private readonly byte[] _pdfData;
         private readonly DocumentReader _reader;
         private readonly RevisionComparer _comparer;
@@ -241,7 +250,7 @@ namespace PdfLib.Security
             if (fields.Count == 1)
                 return Validate(fields[0]);
 
-            var result = new SignatureValidationResult { FieldName = fieldName };
+            var result = CreateResult(fieldName);
             result.Errors.Add(fields.Count == 0
                 ? $"Signature field '{fieldName}' not found"
                 : $"The document has several signature fields with the name '{fieldName}'");
@@ -261,9 +270,15 @@ namespace PdfLib.Security
                    GetCheck(found).Error == null;
         }
 
+        private SignatureValidationResult CreateResult(string name) => new SignatureValidationResult
+        {
+            FieldName = name,
+            PostQuantum = _checksMlDsa ? new PostQuantumResult(PostQuantumMode.None, PostQuantumStatus.Invalid) : null,
+        };
+
         private SignatureValidationResult Validate(FieldNode field)
         {
-            var result = new SignatureValidationResult { FieldName = field.Name };
+            var result = CreateResult(field.Name);
             try
             {
                 if (!IsSigned(field))
@@ -279,6 +294,8 @@ namespace PdfLib.Security
                 }
 
                 var check = GetCheck(field);
+                if (_checksMlDsa)
+                    result.PostQuantum = result.IsTimestamp ? null : CheckPostQuantumLayer(check);
                 result.DocumentModified = check.IsDigestWrong;
                 if (check.Error != null)
                     throw new SecurityException(check.Error);
@@ -323,10 +340,87 @@ namespace PdfLib.Security
             if (result.CertificateExpired)
                 result.Warnings.Add("The certificate is expired or not valid yet");
 
-            var problem = FindTrustProblem(certificate, check.Certificates, result.IsTimestamp);
+            var problem = FindTrustProblem(certificate, check.Certificates, result.IsTimestamp, _trustedRoots);
             result.CertificateTrusted = problem == null;
             if (problem != null)
                 result.Warnings.Add("The certificate is not trusted: " + problem);
+        }
+
+        private PostQuantumResult CheckPostQuantumLayer(SignatureCheck check)
+        {
+            if (check.Certificate == null || check.Signer == null)
+                return new PostQuantumResult(PostQuantumMode.None, PostQuantumStatus.Invalid);
+
+            try
+            {
+                var isPure = MlDsa.GetPublicKey(check.Certificate) != null;
+                var counterSignatures = isPure ? null : PostQuantumLayer.FindCounterSignatures(check.Signer);
+                if (counterSignatures?.Count == 0)
+                    return new PostQuantumResult(PostQuantumMode.None, PostQuantumStatus.Missing);
+                var mode = isPure ? PostQuantumMode.Pure : PostQuantumMode.Hybrid;
+                var invalid = new PostQuantumResult(mode, PostQuantumStatus.Invalid);
+                if (check.Error != null)
+                {
+                    invalid.Errors.Add("The signature is not intact");
+                    return invalid;
+                }
+
+                if (counterSignatures == null)
+                    return DescribePostQuantumLayer(mode, check.Certificate, check);
+
+                // One good countersignature is enough, whatever somebody may have added to it.
+                PostQuantumResult? best = null;
+                foreach (var counterSignature in counterSignatures)
+                {
+                    try
+                    {
+                        var counterSigner = PostQuantumLayer.Verify(counterSignature, check.Signer.GetSignature(), check.Certificate, check.Certificates);
+                        var result = DescribePostQuantumLayer(mode, counterSigner, check);
+                        if (result.IsProtected)
+                            return result;
+                        best ??= result;
+                    }
+                    catch (System.Exception ex)
+                    {
+                        invalid.Errors.Add(ex.Message);
+                    }
+                }
+
+                return best ?? invalid;
+            }
+            catch (System.Exception ex)
+            {
+                var result = new PostQuantumResult(PostQuantumMode.None, PostQuantumStatus.Invalid);
+                result.Errors.Add(ex.Message);
+                return result;
+            }
+        }
+
+        /// <summary>Describes an ML-DSA layer whose signature is valid.</summary>
+        private PostQuantumResult DescribePostQuantumLayer(PostQuantumMode mode, BcX509Certificate certificate, SignatureCheck check)
+        {
+            var result = new PostQuantumResult(mode, PostQuantumStatus.Valid)
+            {
+                ParameterSet = MlDsa.GetParameterSet(MlDsa.GetPublicKey(certificate)!),
+                Certificate = new CertificateInfo(new X509Certificate2(certificate.GetEncoded())),
+            };
+
+            // A certificate issued with RSA or ECDSA gives no protection: who can break that could issue one for any
+            // ML-DSA key. So the chain has to work with the ML-DSA certificates alone.
+            var roots = _trustedRoots.Where(root => MlDsa.GetPublicKey(root) != null).ToList();
+            var others = check.Certificates.Where(item => MlDsa.GetPublicKey(item) != null).ToList();
+            if (FindTrustProblem(certificate, others, false, roots) != null)
+            {
+                var problem = FindTrustProblem(certificate, check.Certificates, false, _trustedRoots);
+                result.Errors.Add(problem != null
+                    ? "The ML-DSA certificate is not trusted: " + problem
+                    : "The ML-DSA certificate was issued with another algorithm, which a quantum computer may break");
+            }
+
+            if (!PostQuantumLayer.HasSameSubject(certificate, check.Certificate!))
+                result.Errors.Add("The ML-DSA certificate has another subject than the signer certificate");
+            result.IsProtected = result.Errors.Count == 0;
+            return result;
         }
 
         private SignatureCheck GetCheck(FieldNode field)
@@ -443,14 +537,14 @@ namespace PdfLib.Security
             return result;
         }
 
-        private static void VerifySignature(SignatureCheck check, byte[] value, SignedRanges content, bool isCades)
+        private void VerifySignature(SignatureCheck check, byte[] value, SignedRanges content, bool isCades)
         {
             var cms = new CmsSignedData(content, value);
             if (Org.BouncyCastle.Asn1.Cms.SignedData.GetInstance(cms.ContentInfo.Content).EncapContentInfo.Content != null)
                 throw new SecurityException("The signature is for embedded data, not for the document");
 
             var signer = ReadSigner(check, cms);
-            CheckAlgorithms(signer, check.Certificate!);
+            CheckAlgorithms(signer, check.Certificate!, _checksMlDsa);
             var type = GetSignedAttribute(signer, CmsAttributes.ContentType);
             if (!CmsObjectIdentifiers.Data.Equals(type))
                 throw new SecurityException("The signature is for another type of content");
@@ -465,7 +559,7 @@ namespace PdfLib.Security
         private static void VerifyTimestamp(SignatureCheck check, byte[] value, SignedRanges content)
         {
             var cms = new CmsSignedData(value);
-            CheckAlgorithms(ReadSigner(check, cms), check.Certificate!);
+            CheckAlgorithms(ReadSigner(check, cms), check.Certificate!, false);
             var token = new TimeStampToken(cms);
             var imprint = token.TimeStampInfo.MessageImprintAlgOid;
             if (!SecureDigests.Contains(imprint))
@@ -482,6 +576,8 @@ namespace PdfLib.Security
 
         private static SignerInformation ReadSigner(SignatureCheck check, CmsSignedData cms)
         {
+            if (!CmsObjectIdentifiers.SignedData.Equals(cms.ContentInfo.ContentType))
+                throw new SecurityException("The signature value is not signed data");
             var signers = cms.GetSignerInfos().GetSigners();
             if (signers.Count != 1)
                 throw new SecurityException("The signature value does not have exactly one signer");
@@ -490,10 +586,11 @@ namespace PdfLib.Security
             check.Certificate = store.EnumerateMatches(signer.SignerID).FirstOrDefault()
                 ?? throw new SecurityException("The certificate of the signer is missing");
             check.Certificates = store.EnumerateMatches(null).Take(MaxCertificates).ToList();
+            check.Signer = signer;
             return signer;
         }
 
-        private static void CheckAlgorithms(SignerInformation signer, BcX509Certificate certificate)
+        private static void CheckAlgorithms(SignerInformation signer, BcX509Certificate certificate, bool allowsMlDsa)
         {
             if (!SecureDigests.Contains(signer.DigestAlgOid))
                 throw new SecurityException("The digest algorithm of the signature is not accepted");
@@ -508,6 +605,12 @@ namespace PdfLib.Security
             {
                 case RsaKeyParameters rsa when rsa.Modulus.BitLength >= MinimumRsaBits:
                 case ECPublicKeyParameters _:
+                    return;
+                case MLDsaPublicKeyParameters _ when allowsMlDsa && MlDsa.GetPublicKey(certificate) is { } key:
+                    if (signer.DigestAlgOid != NistObjectIdentifiers.IdSha512.Id)
+                        throw new SecurityException("ML-DSA signatures need the digest algorithm SHA-512");
+                    if (!MlDsa.IsAlgorithmOf(signer.SignerInfo.SignatureAlgorithm, key))
+                        throw new SecurityException("The signature was not made with the key in the certificate");
                     return;
                 default:
                     throw new SecurityException("The key of the signer is too short or not supported");
@@ -580,9 +683,10 @@ namespace PdfLib.Security
         }
 
         /// <returns>Null if the certificate is trusted.</returns>
-        private string? FindTrustProblem(BcX509Certificate certificate, List<BcX509Certificate> others, bool isTimestamp)
+        private static string? FindTrustProblem(BcX509Certificate certificate, List<BcX509Certificate> others, bool isTimestamp,
+            List<BcX509Certificate> trustedRoots)
         {
-            if (_trustedRoots.Count == 0)
+            if (trustedRoots.Count == 0)
                 return "no trusted roots were given";
 
             if (!isTimestamp)
@@ -598,12 +702,12 @@ namespace PdfLib.Security
             var now = DateTime.UtcNow;
             if (!certificate.IsValid(now))
                 return "it is expired or not valid yet";
-            if (_trustedRoots.Any(certificate.Equals))
+            if (trustedRoots.Any(certificate.Equals))
                 return null;
 
             try
             {
-                var anchors = new HashSet<TrustAnchor>(_trustedRoots.Where(root => root.IsValid(now))
+                var anchors = new HashSet<TrustAnchor>(trustedRoots.Where(root => root.IsValid(now))
                     .Select(root => new TrustAnchor(root, null)));
                 if (anchors.Count == 0)
                     return "the trusted roots are expired";
@@ -661,6 +765,8 @@ namespace PdfLib.Security
             public int CertificationLevel { get; set; }
 
             public BcX509Certificate? Certificate { get; set; }
+
+            public SignerInformation? Signer { get; set; }
 
             public List<BcX509Certificate> Certificates { get; set; } = new List<BcX509Certificate>();
         }

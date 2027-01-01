@@ -14,6 +14,7 @@ using PdfLib.Document;
 using PdfLib.Font;
 using PdfLib.Parser;
 using PdfLib.Parser.Objects;
+using PdfLib.Security.Experimental;
 using PdfLib.Writer;
 using BcX509Certificate = Org.BouncyCastle.X509.X509Certificate;
 
@@ -25,7 +26,11 @@ namespace PdfLib.Security
     /// </summary>
     public sealed class PdfSigner
     {
-        private readonly X509Certificate2 _certificate;
+        private const int DefaultContentsSize = 8192; // Room for the PKCS#7 signature.
+
+        private readonly X509Certificate2? _certificate;
+        private readonly MlDsaCertificate? _mlDsaCertificate;
+        private MlDsaCertificate? _counterSigner;
         private readonly SignatureField _signatureField;
         private string? _reason;
         private string? _location;
@@ -49,6 +54,17 @@ namespace PdfLib.Security
                 throw new Exception.SecurityException("Certificate must have a private key for signing");
 
             CertificateInfo = new CertificateInfo(certificate);
+            _signatureField = new SignatureField(fieldName);
+        }
+
+        /// <summary>
+        /// EXPERIMENTAL: creates a signer that uses ML-DSA alone. The PDF standard does not define this yet and common
+        /// PDF viewers cannot validate the signature, see <see cref="MlDsa"/>.
+        /// </summary>
+        public PdfSigner(MlDsaCertificate certificate, string fieldName = "Signature1")
+        {
+            _mlDsaCertificate = certificate ?? throw new ArgumentNullException(nameof(certificate));
+            CertificateInfo = new CertificateInfo(new X509Certificate2(certificate.Certificates[0].GetEncoded()));
             _signatureField = new SignatureField(fieldName);
         }
 
@@ -128,6 +144,27 @@ namespace PdfLib.Security
         }
 
         /// <summary>
+        /// EXPERIMENTAL: adds an ML-DSA countersignature to the ordinary signature, see <see cref="MlDsa"/>.
+        /// </summary>
+        /// <remarks>
+        /// Common PDF viewers validate the ordinary signature and do not report the countersignature. Anybody can
+        /// remove it, and the ordinary signature stays valid: who depends on it has to check
+        /// <see cref="PostQuantumResult.IsProtected"/>. That needs both certificates to have the same subject.
+        /// </remarks>
+        /// <exception cref="Exception.SecurityException">The subjects differ, or the signature itself uses ML-DSA.</exception>
+        public PdfSigner SetCounterSigner(MlDsaCertificate certificate)
+        {
+            if (certificate == null)
+                throw new ArgumentNullException(nameof(certificate));
+            if (_certificate == null)
+                throw new Exception.SecurityException("A hybrid signature needs an ordinary certificate for the first layer");
+            if (!PostQuantumLayer.HasSameSubject(certificate.Certificates[0], DotNetUtilities.FromX509Certificate(_certificate)))
+                throw new Exception.SecurityException("The ML-DSA certificate and the signer certificate must have the same subject");
+            _counterSigner = certificate;
+            return this;
+        }
+
+        /// <summary>
         /// Timestamps are not supported yet.
         /// </summary>
         /// <exception cref="NotSupportedException">Always, so that nobody relies on a timestamp that is not there.</exception>
@@ -166,7 +203,7 @@ namespace PdfLib.Security
 
             _signatureField.SignerName = CertificateInfo.GetDisplayName();
             var signDate = _signDate ?? DateTime.Now;
-            const int contentsSize = 8192; // Room for the PKCS#7 signature.
+            var contentsSize = GetContentsSize();
 
             // Everything except the Contents string is signed, so both are filled in at the end.
             var byteRange = new PdfPlaceholder(new string(' ', 36));
@@ -220,6 +257,23 @@ namespace PdfLib.Security
             var hex = BitConverter.ToString(value).Replace("-", "");
             Encoding.ASCII.GetBytes(hex, 0, hex.Length, result, start + 1);
             return result;
+        }
+
+        /// <summary>Gets the room for the signature. ML-DSA needs far more than RSA.</summary>
+        private int GetContentsSize()
+        {
+            const int largestMlDsaSignature = 4627;
+            var size = DefaultContentsSize;
+            foreach (var certificate in new[] { _mlDsaCertificate, _counterSigner })
+            {
+                if (certificate == null)
+                    continue;
+                size += largestMlDsaSignature;
+                foreach (var item in certificate.Certificates)
+                    size += item.GetEncoded().Length;
+            }
+
+            return size;
         }
 
         /// <summary>Adds the field to the form, which is an object of its own or a part of the catalog.</summary>
@@ -339,9 +393,14 @@ namespace PdfLib.Security
 
         private byte[] CreatePkcs7Signature(byte[] dataToSign)
         {
+            if (_mlDsaCertificate != null || _counterSigner != null)
+                MlDsa.AssertEnabled();
+            if (_mlDsaCertificate != null)
+                return CreateMlDsaSignature(dataToSign, _mlDsaCertificate);
+
             // Convert .NET certificate to BouncyCastle
             var bcCert = DotNetUtilities.FromX509Certificate(_certificate);
-            var bcPrivateKey = DotNetUtilities.GetKeyPair(_certificate.GetRSAPrivateKey()).Private;
+            var bcPrivateKey = DotNetUtilities.GetKeyPair(_certificate!.GetRSAPrivateKey()).Private;
 
             // Create CMS signed data generator
             var generator = new CmsSignedDataGenerator();
@@ -357,15 +416,49 @@ namespace PdfLib.Security
             );
 
             // Add certificate using a simple collection store
-            var certStore = new SimpleCertStore(new[] { bcCert });
-            generator.AddCertificates(certStore);
+            var certificates = new List<BcX509Certificate> { bcCert };
+            if (_counterSigner != null)
+                certificates.AddRange(_counterSigner.Certificates);
+            generator.AddCertificates(new SimpleCertStore(certificates));
 
             // Generate detached signature
             var cmsData = new CmsProcessableByteArray(dataToSign);
             var signedData = generator.Generate(cmsData, false); // Detached
+            if (_counterSigner != null)
+                signedData = AddCounterSignature(signedData, bcCert, _counterSigner);
 
             // PDF asks for DER. The default of BouncyCastle has indefinite lengths, which some readers refuse.
             return signedData.GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der);
+        }
+
+        private static CmsSignedData AddCounterSignature(CmsSignedData signedData, BcX509Certificate certificate, MlDsaCertificate counterSigner)
+        {
+            var signers = new List<SignerInformation>();
+            foreach (var signer in signedData.GetSignerInfos().GetSigners())
+            {
+                var counterSignature = PostQuantumLayer.CounterSign(signer.GetSignature(), certificate, counterSigner);
+                signers.Add(SignerInformation.ReplaceUnsignedAttributes(signer, new Org.BouncyCastle.Asn1.Cms.AttributeTable(
+                    new Org.BouncyCastle.Asn1.Asn1EncodableVector(new Org.BouncyCastle.Asn1.Cms.Attribute(
+                        Org.BouncyCastle.Asn1.Cms.CmsAttributes.CounterSignature, new Org.BouncyCastle.Asn1.DerSet(counterSignature))))));
+            }
+
+            return CmsSignedData.ReplaceSigners(signedData, new SignerInformationStore(signers));
+        }
+
+        /// <summary>Signs as in RFC 9882: pure ML-DSA over the signed attributes, which have a SHA-512 digest.</summary>
+        private static byte[] CreateMlDsaSignature(byte[] dataToSign, MlDsaCertificate certificate)
+        {
+            var type = Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.IdAASigningCertificateV2;
+            var attributes = new Org.BouncyCastle.Asn1.Cms.AttributeTable(
+                new Org.BouncyCastle.Asn1.Asn1EncodableVector(new Org.BouncyCastle.Asn1.Cms.Attribute(
+                    type, new Org.BouncyCastle.Asn1.DerSet(PostQuantumLayer.IdentifyCertificates(certificate.Certificates[0])))));
+            var generator = new CmsSignedDataGenerator();
+            generator.AddSignerInfoGenerator(new SignerInfoGeneratorBuilder()
+                .WithSignedAttributeGenerator(new DefaultSignedAttributeTableGenerator(attributes))
+                .Build(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory(
+                    MlDsa.GetOid(certificate.PrivateKey).Id, certificate.PrivateKey, new SecureRandom()), certificate.Certificates[0]));
+            generator.AddCertificates(new SimpleCertStore(certificate.Certificates));
+            return generator.Generate(new CmsProcessableByteArray(dataToSign), false).GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der);
         }
 
         /// <summary>

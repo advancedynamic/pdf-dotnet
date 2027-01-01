@@ -360,6 +360,19 @@ namespace PdfLib.Tests
         }
 
         [Fact]
+        public void SignatureValueOfAnotherType_IsNotAccepted()
+        {
+            var signed = Sign(Document());
+            var (start, _) = Gap(signed);
+            // The last byte of the object identifier at the start of the value.
+            var at = Latin1.GetString(signed).IndexOf("2A864886F70D010702", start, StringComparison.Ordinal);
+            signed[at + 17] = (byte)'3';
+            var result = Single(signed);
+            result.IsIntact.Should().BeFalse();
+            result.Errors.Should().Equal("The signature value is not signed data");
+        }
+
+        [Fact]
         public void ChangedCertificate_IsReported()
         {
             var pdf = Sign(Document());
