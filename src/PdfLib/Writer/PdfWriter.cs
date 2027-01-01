@@ -4,6 +4,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using PdfLib.Parser.Objects;
+using PdfLib.Security;
 
 namespace PdfLib.Writer
 {
@@ -27,6 +28,11 @@ namespace PdfLib.Writer
         /// <summary>Gets or sets the reference to the document information.</summary>
         public PdfReference? Info { get; set; }
 
+        /// <summary>First part of the file identifier, which stays the same in all versions of a file.</summary>
+        internal byte[]? FirstId { get; set; }
+
+        internal StandardEncryption? Encryption { get; set; }
+
         /// <summary>Gets the number of objects.</summary>
         public int ObjectCount => _objects.Count;
 
@@ -44,6 +50,14 @@ namespace PdfLib.Writer
                 throw new ArgumentException("The reference does not belong to this writer", nameof(reference));
             _objects[reference.ObjectNumber - 1] = value ?? throw new ArgumentNullException(nameof(value));
             return this;
+        }
+
+        /// <summary>Gets an object, or null if it was not set yet.</summary>
+        public PdfObject? GetObject(PdfReference reference)
+        {
+            return reference.ObjectNumber >= 1 && reference.ObjectNumber <= _objects.Count && reference.Generation == 0
+                ? _objects[reference.ObjectNumber - 1]
+                : null;
         }
 
         /// <summary>Adds an object.</summary>
@@ -89,20 +103,29 @@ namespace PdfLib.Writer
             {
                 var value = _objects[i]
                     ?? throw new Exception.WriterException("Object " + (i + 1) + " was reserved but never set");
+                if (Encryption != null)
+                    value = Encryption.Encrypt(value, i + 1);
                 xref.AddEntry(i + 1, 0, writer.WriteIndirectObject(i + 1, 0, value));
             }
+
+            var count = _objects.Count;
+            if (Encryption != null)
+                xref.AddEntry(++count, 0, writer.WriteIndirectObject(count, 0, Encryption.Dictionary));
 
             var id = new byte[16];
             using (var random = RandomNumberGenerator.Create())
                 random.GetBytes(id);
             var trailer = new PdfDictionary();
-            trailer.Set("Size", PdfNumber.Int(_objects.Count + 1));
+            trailer.Set("Size", PdfNumber.Int(count + 1));
+            if (Encryption != null)
+                trailer.Set("Encrypt", new PdfReference(count));
             trailer.Set("Root", Root);
             if (Info != null)
                 trailer.Set("Info", Info);
-            trailer.Set("ID", new PdfArray(PdfString.HexFromBytes(id), PdfString.HexFromBytes(id)));
+            trailer.Set("ID", new PdfArray(
+                PdfString.HexFromBytes(FirstId is { Length: > 0 } first ? first : id), PdfString.HexFromBytes(id)));
             if (UseXrefStream)
-                xref.WriteXrefStream(stream, trailer, _objects.Count + 1);
+                xref.WriteXrefStream(stream, trailer, count + 1);
             else
                 xref.WriteTraditionalXref(stream, trailer);
         }

@@ -30,7 +30,7 @@ namespace PdfLib.Form
         /// <summary>
         /// Gets or sets whether appearances need to be generated.
         /// </summary>
-        public bool NeedAppearances { get; set; } = true;
+        public bool NeedAppearances { get; set; }
 
         /// <summary>
         /// Gets or sets the signature flags.

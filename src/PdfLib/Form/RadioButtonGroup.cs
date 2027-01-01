@@ -67,7 +67,9 @@ namespace PdfLib.Form
             var option = new RadioButtonOption(this, exportValue, label ?? exportValue)
             {
                 X = x,
-                Y = y
+                Y = y,
+                Page = Page,
+                IsSelected = exportValue == _selectedValue
             };
             _options.Add(option);
             return this;
@@ -79,6 +81,7 @@ namespace PdfLib.Form
         public RadioButtonGroup AddOption(RadioButtonOption option)
         {
             option.Group = this;
+            option.IsSelected = option.ExportValue == _selectedValue;
             _options.Add(option);
             return this;
         }
@@ -136,7 +139,7 @@ namespace PdfLib.Form
             var dict = new PdfDictionary();
 
             dict.Set("FT", PdfName.Create(FieldType));
-            dict.Set("T", PdfString.Literal(Name));
+            dict.Set("T", PdfString.FromText(Name));
             dict.Set("Ff", PdfNumber.Int((int)FieldFlags));
 
             if (_selectedValue != null)
@@ -150,7 +153,7 @@ namespace PdfLib.Form
 
             if (Tooltip != null)
             {
-                dict.Set("TU", PdfString.Literal(Tooltip));
+                dict.Set("TU", PdfString.FromText(Tooltip));
             }
 
             // Kids array will be populated when writing

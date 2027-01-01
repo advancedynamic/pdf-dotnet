@@ -252,17 +252,17 @@ namespace PdfLib.Form
             // Background
             if (BackgroundColor.HasValue)
             {
-                sb.AppendLine($"{BackgroundColor.Value:F2} g");
-                sb.AppendLine($"0 0 {Width:F2} {Height:F2} re f");
+                sb.AppendLine(FormattableString.Invariant($"{BackgroundColor.Value:F2} g"));
+                sb.AppendLine(FormattableString.Invariant($"0 0 {Width:F2} {Height:F2} re f"));
             }
 
             // Border
             if (BorderColor.HasValue && BorderWidth > 0)
             {
-                sb.AppendLine($"{BorderColor.Value:F2} G");
-                sb.AppendLine($"{BorderWidth:F2} w");
+                sb.AppendLine(FormattableString.Invariant($"{BorderColor.Value:F2} G"));
+                sb.AppendLine(FormattableString.Invariant($"{BorderWidth:F2} w"));
                 var halfBorder = BorderWidth / 2;
-                sb.AppendLine($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S");
+                sb.AppendLine(FormattableString.Invariant($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S"));
             }
 
             // Draw options
@@ -278,14 +278,14 @@ namespace PdfLib.Form
                 if (isSelected)
                 {
                     sb.AppendLine("0.8 0.8 1 rg"); // Light blue background
-                    sb.AppendLine($"{padding:F2} {y:F2} {Width - 2 * padding:F2} {lineHeight:F2} re f");
+                    sb.AppendLine(FormattableString.Invariant($"{padding:F2} {y:F2} {Width - 2 * padding:F2} {lineHeight:F2} re f"));
                 }
 
                 // Draw text
                 sb.AppendLine("BT");
                 sb.AppendLine(GetDefaultAppearance());
-                sb.AppendLine($"{padding:F2} {y + 2:F2} Td");
-                sb.AppendLine($"({EscapeString(display)}) Tj");
+                sb.AppendLine(FormattableString.Invariant($"{padding:F2} {y + 2:F2} Td"));
+                sb.AppendLine(FormattableString.Invariant($"({EscapeString(display)}) Tj"));
                 sb.AppendLine("ET");
 
                 y -= lineHeight;
@@ -305,13 +305,13 @@ namespace PdfLib.Form
             {
                 if (value == display)
                 {
-                    optArray.Add(PdfString.Literal(value));
+                    optArray.Add(PdfString.FromText(value));
                 }
                 else
                 {
                     var optPair = new PdfArray();
-                    optPair.Add(PdfString.Literal(value));
-                    optPair.Add(PdfString.Literal(display));
+                    optPair.Add(PdfString.FromText(value));
+                    optPair.Add(PdfString.FromText(display));
                     optArray.Add(optPair);
                 }
             }
@@ -320,14 +320,14 @@ namespace PdfLib.Form
             // Selected values
             if (_selectedValues.Count == 1)
             {
-                dict.Set("V", PdfString.Literal(_selectedValues[0]));
+                dict.Set("V", PdfString.FromText(_selectedValues[0]));
             }
             else if (_selectedValues.Count > 1)
             {
                 var valueArray = new PdfArray();
                 foreach (var v in _selectedValues)
                 {
-                    valueArray.Add(PdfString.Literal(v));
+                    valueArray.Add(PdfString.FromText(v));
                 }
                 dict.Set("V", valueArray);
             }

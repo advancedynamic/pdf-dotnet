@@ -5,7 +5,10 @@ using System.Security.Cryptography.X509Certificates;
 using FluentAssertions;
 using PdfLib.Document;
 using PdfLib.Manipulation;
+using PdfLib.Exception;
 using PdfLib.Page;
+using PdfLib.Parser;
+using PdfLib.Parser.Objects;
 using PdfLib.Security;
 using Xunit;
 
@@ -285,38 +288,66 @@ namespace PdfLib.Tests
 
         #region Encryption Tests
 
-        [Fact]
-        public void Encryption_RC4_40bit()
+        [Theory]
+        [InlineData(EncryptionAlgorithm.RC4_40)]
+        [InlineData(EncryptionAlgorithm.RC4_128)]
+        [InlineData(EncryptionAlgorithm.AES_128)]
+        [InlineData(EncryptionAlgorithm.AES_256)]
+        public void Encryption_NeedsOneOfThePasswords(EncryptionAlgorithm algorithm)
         {
-            var pdf = CreateTestPdf("RC4 Encrypted", 1);
+            var pdf = CreateTestPdf("Secret report", 2);
+            var encrypted = new Encryptor().LoadContent(pdf).SetAlgorithm(algorithm)
+                .SetPasswords("l\u00F6sen \u20AC", "author").SetPermissions(PdfPermissions.Print | PdfPermissions.Copy).Encrypt();
 
-            var handler = EncryptionHandler.Create(EncryptionAlgorithm.RC4_40);
-            handler.Initialize("user123", "owner456");
+            System.Text.Encoding.ASCII.GetString(encrypted).Should().NotContain("Secret report");
+            foreach (var wrong in new[] { null, "", "wrong" })
+            {
+                Action open = () => PdfParser.FromBytes(encrypted, wrong);
+                open.Should().Throw<InvalidPasswordException>();
+            }
 
-            // Note: Full encryption integration would require writer support
-            handler.Should().NotBeNull();
+            var original = PdfParser.FromBytes(pdf);
+            foreach (var password in new[] { "l\u00F6sen \u20AC", "author" })
+            {
+                var parser = PdfParser.FromBytes(encrypted, password);
+                parser.IsEncrypted.Should().BeTrue();
+                parser.WasRepaired.Should().BeFalse();
+                parser.IsOwner.Should().Be(password == "author");
+                parser.Permissions.Should().Be(PdfPermissions.Print | PdfPermissions.Copy);
+                parser.GetMetadata()!.Title.Should().Be("Secret report");
+                parser.DecodeStream((PdfStream)parser.Resolve(parser.GetPage(1).Get("Contents"))).Should().Equal(
+                    original.DecodeStream((PdfStream)original.Resolve(original.GetPage(1).Get("Contents"))));
+            }
+
+            // The protection is never dropped silently.
+            Action merge = () => new Merger().AddContent(encrypted).Merge();
+            merge.Should().Throw<SecurityException>();
+            var open2 = PdfParser.FromBytes(new Encryptor().LoadContent(encrypted, "author").RemoveEncryption());
+            open2.IsEncrypted.Should().BeFalse();
+            open2.GetMetadata()!.Title.Should().Be("Secret report");
         }
 
         [Fact]
-        public void Encryption_AES_128bit()
+        public void Encryption_OfADamagedFile_IsStillRead()
         {
-            var pdf = CreateTestPdf("AES-128 Encrypted", 1);
+            var encrypted = new Encryptor().LoadContent(CreateTestPdf("Secret report")).SetPasswords("user").Encrypt();
+            var text = System.Text.Encoding.GetEncoding("ISO-8859-1").GetString(encrypted);
+            var at = text.LastIndexOf("startxref", StringComparison.Ordinal);
+            var damaged = System.Text.Encoding.GetEncoding("ISO-8859-1").GetBytes(text.Substring(0, at) + "startxref\n3\n%%EOF");
 
-            var handler = EncryptionHandler.Create(EncryptionAlgorithm.AES_128);
-            handler.Initialize("userpass", "ownerpass");
+            var parser = PdfParser.FromBytes(damaged, "user");
 
-            handler.Should().NotBeNull();
+            parser.WasRepaired.Should().BeTrue();
+            parser.GetMetadata()!.Title.Should().Be("Secret report");
+            Action open = () => PdfParser.FromBytes(damaged);
+            open.Should().Throw<InvalidPasswordException>();
         }
 
         [Fact]
-        public void Encryption_AES_256bit()
+        public void Encryption_NeedsAPassword()
         {
-            var pdf = CreateTestPdf("AES-256 Encrypted", 1);
-
-            var handler = EncryptionHandler.Create(EncryptionAlgorithm.AES_256);
-            handler.Initialize("strongpassword", "adminpassword");
-
-            handler.Should().NotBeNull();
+            Action encrypt = () => new Encryptor().LoadContent(CreateTestPdf("Open")).Encrypt();
+            encrypt.Should().Throw<SecurityException>();
         }
 
         #endregion

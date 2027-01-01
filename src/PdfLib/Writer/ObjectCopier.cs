@@ -33,13 +33,18 @@ namespace PdfLib.Writer
             new List<(PdfDictionary, IReadOnlyList<PdfObject>)>();
         private readonly Dictionary<int, HashSet<int>> _annotationPages = new Dictionary<int, HashSet<int>>();
         private readonly List<PageNode> _pages;
+        private bool _isComplete;
+        private PdfReference? _tree;
         private bool _isRepeated;
         private int _repeatedValues;
 
-        public ObjectCopier(DocumentReader source, PdfWriter target)
+        /// <param name="source">File to copy from</param>
+        /// <param name="target">Writer to copy to</param>
+        /// <param name="mayDecrypt">Whether the copy of an encrypted document may be without protection</param>
+        public ObjectCopier(DocumentReader source, PdfWriter target, bool mayDecrypt = false)
         {
-            if (source.IsEncrypted)
-                throw new SecurityException("Pages of encrypted documents cannot be copied.");
+            if (source.IsEncrypted && !mayDecrypt)
+                throw new SecurityException("The document is encrypted. Remove the encryption first with Encryptor.RemoveEncryption().");
             _source = source;
             _target = target;
             _pages = PageTree.Collect(source);
@@ -55,6 +60,50 @@ namespace PdfLib.Writer
         }
 
         public int PageCount => _pages.Count;
+
+        /// <summary>Gets whether there were signatures. They cover the bytes of the old file, so they are not copied.</summary>
+        public bool HadSignatures { get; private set; }
+
+        /// <summary>
+        /// Copies the whole document with its bookmarks, form, structure and everything else, and gets its pages.
+        /// The page tree is written anew. Objects that nothing refers to are left out.
+        /// </summary>
+        public IReadOnlyList<PdfDictionary> CopyDocument()
+        {
+            _isComplete = true;
+            _target.Version = _source.Version;
+            _target.Root = _target.ReserveObject();
+            _tree = _target.ReserveObject();
+            if (_source.Trailer.GetReference("Root") is { } root)
+                _mapping[root] = _target.Root;
+
+            var pages = CopyPages(Enumerable.Range(0, _pages.Count), _tree);
+            var tree = new PdfDictionary();
+            tree.Set("Type", PdfName.Create("Pages"));
+            tree.Set("Kids", new PdfArray(pages));
+            tree.Set("Count", PdfNumber.Int(pages.Count));
+            _target.SetObject(_tree, tree);
+
+            var catalog = new PdfDictionary();
+            catalog.Set("Type", PdfName.Create("Catalog"));
+            catalog.Set("Pages", _tree);
+            foreach (var entry in _source.GetCatalog())
+            {
+                // Perms has signatures of the whole file, and DSS what is needed to check them.
+                if (entry.Key == "Perms" || entry.Key == "DSS")
+                    HadSignatures = true;
+                else if (entry.Key != "Type" && entry.Key != "Pages")
+                    catalog.Set(entry.Key, CopyValue(entry.Value, 1));
+            }
+
+            _target.SetObject(_target.Root, catalog);
+            if (_source.GetDictionary(_source.Trailer.Get("Info")) is { } info)
+                _target.Info = _target.AddObject(CopyDictionary(info, 1));
+            if (_source.GetItems(_source.Trailer.Get("ID")).FirstOrDefault() is { } id)
+                _target.FirstId = (_source.Resolve(id) as PdfString)?.Bytes;
+            ProcessQueue();
+            return pages.Select(page => (PdfDictionary)_target.GetObject(page)!).ToList();
+        }
 
         /// <summary>Copies pages by their 0-based index and gives them a new parent.</summary>
         public List<PdfReference> CopyPages(IEnumerable<int> indexes, PdfReference parent)
@@ -85,6 +134,23 @@ namespace PdfLib.Writer
             _isRepeated = false;
             ProcessQueue();
             return selected.Select(item => item.Target).ToList();
+        }
+
+        /// <summary>Copies a value with everything it needs.</summary>
+        public PdfObject Copy(PdfObject value)
+        {
+            var copy = CopyValue(value, 1);
+            ProcessQueue();
+            return copy;
+        }
+
+        /// <summary>Gets the copy of an object, or null if it was not copied.</summary>
+        public PdfReference? GetCopy(PdfObject? source)
+        {
+            if (!(source is PdfReference reference))
+                return null;
+            return _mapping.TryGetValue(reference, out var copy) && !(copy is null) ? copy
+                : _copiedPages.TryGetValue(reference.ObjectNumber, out var page) ? page : null;
         }
 
         private void ProcessQueue()
@@ -127,6 +193,8 @@ namespace PdfLib.Writer
                 return _mapping[reference] = MapReference(last);
             if (_copiedPages.TryGetValue(reference.ObjectNumber, out var page))
                 return _mapping[reference] = page;
+            if (_isComplete && value is PdfDictionary node && _source.GetName(node.Get("Type")) == "Pages")
+                return _mapping[reference] = _tree;
             if (value == null || value is PdfNull || IsOutsideSelection(reference.ObjectNumber, value))
                 return _mapping[reference] = null;
 
@@ -182,7 +250,9 @@ namespace PdfLib.Writer
             var isField = source.Has("T") || source.Has("FT");
             foreach (var entry in source)
             {
-                if (entry.Key == "Kids" && isField)
+                if (IsSignatureEntry(source, entry))
+                    continue;
+                if (entry.Key == "Kids" && isField && !_isComplete)
                 {
                     // Following the kids would reach the fields of all other pages.
                     _fields.Add((copy, _source.GetItems(entry.Value)));
@@ -197,6 +267,16 @@ namespace PdfLib.Writer
             return copy;
         }
 
+        private bool IsSignatureEntry(PdfDictionary source, KeyValuePair<string, PdfObject> entry)
+        {
+            if (entry.Key == "SigFlags" && source.Has("Fields"))
+                return true;
+            if (entry.Key != "V" || !(_source.GetDictionary(entry.Value) is { } value) || !value.Has("ByteRange"))
+                return false;
+            HadSignatures = true;
+            return true;
+        }
+
         private PdfDictionary CopyPage(PageNode page, PdfReference target, PdfReference parent, bool isRepeated)
         {
             // Every page is an object of its own, even if it has hardly any entries.
@@ -207,7 +287,8 @@ namespace PdfLib.Writer
             copy.Set("Parent", parent);
             foreach (var entry in page.Dictionary)
             {
-                if (!DroppedPageKeys.Contains(entry.Key))
+                if (!DroppedPageKeys.Contains(entry.Key) ||
+                    (_isComplete && !isRepeated && (entry.Key == "StructParents" || entry.Key == "B")))
                     copy.Set(entry.Key, CopyValue(entry.Value, 1));
             }
 

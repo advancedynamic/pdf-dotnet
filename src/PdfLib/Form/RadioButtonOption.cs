@@ -140,13 +140,13 @@ namespace PdfLib.Form
             // Draw circle background
             if (BackgroundColor.HasValue)
             {
-                sb.AppendLine($"{BackgroundColor.Value:F2} g");
+                sb.AppendLine(FormattableString.Invariant($"{BackgroundColor.Value:F2} g"));
                 DrawCircle(sb, Width / 2, Height / 2, Math.Min(Width, Height) / 2 - 1, true);
             }
 
             // Draw circle border
-            sb.AppendLine($"{BorderColor:F2} G");
-            sb.AppendLine($"{BorderWidth:F2} w");
+            sb.AppendLine(FormattableString.Invariant($"{BorderColor:F2} G"));
+            sb.AppendLine(FormattableString.Invariant($"{BorderWidth:F2} w"));
             DrawCircle(sb, Width / 2, Height / 2, Math.Min(Width, Height) / 2 - BorderWidth, false);
 
             // Draw inner filled circle (selected indicator)
@@ -166,13 +166,13 @@ namespace PdfLib.Form
             // Draw circle background
             if (BackgroundColor.HasValue)
             {
-                sb.AppendLine($"{BackgroundColor.Value:F2} g");
+                sb.AppendLine(FormattableString.Invariant($"{BackgroundColor.Value:F2} g"));
                 DrawCircle(sb, Width / 2, Height / 2, Math.Min(Width, Height) / 2 - 1, true);
             }
 
             // Draw circle border
-            sb.AppendLine($"{BorderColor:F2} G");
-            sb.AppendLine($"{BorderWidth:F2} w");
+            sb.AppendLine(FormattableString.Invariant($"{BorderColor:F2} G"));
+            sb.AppendLine(FormattableString.Invariant($"{BorderWidth:F2} w"));
             DrawCircle(sb, Width / 2, Height / 2, Math.Min(Width, Height) / 2 - BorderWidth, false);
 
             return sb.ToString();
@@ -184,11 +184,11 @@ namespace PdfLib.Form
             // Magic number for bezier control points: 4/3 * tan(pi/8) ≈ 0.5523
             var k = 0.5523f * r;
 
-            sb.AppendLine($"{cx + r:F2} {cy:F2} m");
-            sb.AppendLine($"{cx + r:F2} {cy + k:F2} {cx + k:F2} {cy + r:F2} {cx:F2} {cy + r:F2} c");
-            sb.AppendLine($"{cx - k:F2} {cy + r:F2} {cx - r:F2} {cy + k:F2} {cx - r:F2} {cy:F2} c");
-            sb.AppendLine($"{cx - r:F2} {cy - k:F2} {cx - k:F2} {cy - r:F2} {cx:F2} {cy - r:F2} c");
-            sb.AppendLine($"{cx + k:F2} {cy - r:F2} {cx + r:F2} {cy - k:F2} {cx + r:F2} {cy:F2} c");
+            sb.AppendLine(FormattableString.Invariant($"{cx + r:F2} {cy:F2} m"));
+            sb.AppendLine(FormattableString.Invariant($"{cx + r:F2} {cy + k:F2} {cx + k:F2} {cy + r:F2} {cx:F2} {cy + r:F2} c"));
+            sb.AppendLine(FormattableString.Invariant($"{cx - k:F2} {cy + r:F2} {cx - r:F2} {cy + k:F2} {cx - r:F2} {cy:F2} c"));
+            sb.AppendLine(FormattableString.Invariant($"{cx - r:F2} {cy - k:F2} {cx - k:F2} {cy - r:F2} {cx:F2} {cy - r:F2} c"));
+            sb.AppendLine(FormattableString.Invariant($"{cx + k:F2} {cy - r:F2} {cx + r:F2} {cy - k:F2} {cx + r:F2} {cy:F2} c"));
             sb.AppendLine(fill ? "f" : "s");
         }
 

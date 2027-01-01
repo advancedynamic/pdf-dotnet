@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using PdfLib.Form;
 using PdfLib.Page;
 using PdfLib.Parser.Objects;
 using PdfLib.Writer;
@@ -17,6 +18,7 @@ namespace PdfLib.Document
         private readonly List<Page.Page> _pages;
         private readonly Metadata _metadata;
         private string _version;
+        private AcroForm? _form;
 
         /// <summary>
         /// Gets the document metadata.
@@ -148,6 +150,11 @@ namespace PdfLib.Document
         }
 
         /// <summary>
+        /// Gets the form of the document. Fields name their page by its number, starting with 1.
+        /// </summary>
+        public AcroForm Form => _form ??= new AcroForm();
+
+        /// <summary>
         /// Gets the current (last) page.
         /// </summary>
         public Page.Page CurrentPage
@@ -210,6 +217,7 @@ namespace PdfLib.Document
             writer.SetObject(writer.Root, catalog);
 
             var kids = new PdfArray();
+            var references = new List<PdfReference>();
             foreach (var page in _pages)
             {
                 var content = Encoding.GetEncoding("ISO-8859-1").GetBytes(page.GetContentStream());
@@ -227,8 +235,13 @@ namespace PdfLib.Document
                 dictionary.Set("Resources", resources);
                 if (page.Rotation != 0)
                     dictionary.Set("Rotate", PdfNumber.Int(page.Rotation));
-                kids.Add(writer.AddObject(dictionary));
+                var reference = writer.AddObject(dictionary);
+                kids.Add(reference);
+                references.Add(reference);
             }
+
+            if (_form != null && _form.Fields.Count > 0)
+                catalog.Set("AcroForm", FormWriter.Write(writer, _form, references));
 
             var tree = new PdfDictionary();
             tree.Set("Type", PdfName.Create("Pages"));

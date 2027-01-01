@@ -34,6 +34,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Security\Encrypted\*.pdf" LogicalName="%(Filename)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="..\..\SuratSanksiDenda_242_1305-new.pdf">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>TestFiles\SuratSanksiDenda_242_1305-new.pdf</Link>

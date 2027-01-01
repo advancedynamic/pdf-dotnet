@@ -183,7 +183,7 @@ namespace PdfLib.Parser.Objects
         }
 
         /// <summary>
-        /// Gets the string decoded as UTF-16BE if it has a BOM, otherwise as Latin-1.
+        /// Gets the string decoded as UTF-16BE if it has a BOM, otherwise as PDFDocEncoding.
         /// </summary>
         public string GetTextValue()
         {
@@ -199,8 +199,24 @@ namespace PdfLib.Parser.Objects
                 return Encoding.UTF8.GetString(_bytes, 3, _bytes.Length - 3);
             }
 
-            // Default to Latin-1 (PDFDocEncoding)
-            return Value;
+            if (_bytes.Length >= 2 && _bytes[0] == 0xFF && _bytes[1] == 0xFE)
+                return Encoding.Unicode.GetString(_bytes, 2, _bytes.Length - 2); // Not allowed, but it exists.
+
+            return PdfDocEncoding.Decode(_bytes);
+        }
+
+        /// <summary>
+        /// Creates a string for text that people read, with any Unicode characters.
+        /// </summary>
+        public static PdfString FromText(string text)
+        {
+            foreach (var c in text)
+            {
+                if (c > '~' || (c < ' ' && c != '\n' && c != '\r' && c != '\t'))
+                    return Utf16Be(text);
+            }
+
+            return Literal(text);
         }
 
         /// <summary>

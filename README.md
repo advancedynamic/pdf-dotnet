@@ -239,10 +239,64 @@ var changed = new PdfDictionary((PdfDictionary)writer.GetObject(page)!).Set("Rot
 File.WriteAllBytes("rotated.pdf", writer.UpdateObject(page, changed).ToArray());
 ```
 
-Damaged files are repaired when they are read or merged, but not when they are signed or updated. Encrypted files cannot
-be merged, signed or updated yet. Merging keeps pages with their links and annotations; form fields lose their
-connection to the form, and bookmarks are not copied. `Stamper`, `Cropper`, `Rotator`, `Optimizer` and
-`PlaceholderReplacer` still have a reader of their own that does not know object streams.
+Damaged files are repaired when they are read or rewritten, but not when they are signed or updated. Merging keeps
+links, annotations, bookmarks, form fields and layers. A form field whose name is taken already gets a number, such as
+`name_2`.
+
+### Change, Protect and Open Documents
+
+`Stamper`, `Cropper`, `Rotator`, `PlaceholderReplacer` and `Optimizer` keep everything else in a document, such as
+bookmarks, form fields and tags:
+
+```csharp
+using PdfLib.Manipulation;
+using PdfLib.Security;
+
+new Stamper().LoadContent(File.ReadAllBytes("report.pdf"))
+    .AddWatermark("DRAFT")
+    .AddPageNumbers()
+    .Apply()
+    .Save("stamped.pdf");
+
+new Encryptor("report.pdf")
+    .SetPasswords("reader", "author")
+    .SetPermissions(PdfPermissions.Print)
+    .Save("protected.pdf");
+
+var parser = PdfParser.FromFile("protected.pdf", "reader");
+File.WriteAllBytes("open.pdf", new Encryptor("protected.pdf", "author").RemoveEncryption());
+```
+
+AES-256 is the default. Files with RC4, AES-128 and AES-256 can be read with the user or the owner password. Other tools
+refuse encrypted files until the encryption was removed, so that the protection never gets lost unnoticed. Permissions
+are only a request to the reader.
+
+Rewriting a document removes the values of its signatures, and `Optimizer` refuses signed files. Watermarks are drawn
+behind the content, so a scanned page can hide them. Stamps can use the characters of the standard fonts only.
+
+### Forms
+
+```csharp
+using PdfLib.Document;
+using PdfLib.Form;
+
+var document = new PdfDocument();
+document.AddPage();
+document.Form.AddTextField("name").SetPosition(50, 700).SetSize(200, 20);
+document.Form.AddCheckbox("agree").SetPosition(50, 660);
+document.Save("form.pdf");
+
+new FormFiller(File.ReadAllBytes("form.pdf"))
+    .SetFieldValue("name", "Alice")
+    .SetFieldValue("agree", true)
+    .Save("filled.pdf");
+
+FormFlattener.FromFile("filled.pdf").Save("flat.pdf");
+```
+
+Filling and flattening append to the file, so the previous content is still in it. Text with characters that the
+standard fonts do not have is left to the reader when a form is filled, and cannot be flattened. Encrypted files, and
+files with damaged cross-reference data, are refused.
 
 ## Supported Frameworks
 

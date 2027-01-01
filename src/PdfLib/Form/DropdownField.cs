@@ -194,33 +194,33 @@ namespace PdfLib.Form
             // Background
             if (BackgroundColor.HasValue)
             {
-                sb.AppendLine($"{BackgroundColor.Value:F2} g");
-                sb.AppendLine($"0 0 {Width:F2} {Height:F2} re f");
+                sb.AppendLine(FormattableString.Invariant($"{BackgroundColor.Value:F2} g"));
+                sb.AppendLine(FormattableString.Invariant($"0 0 {Width:F2} {Height:F2} re f"));
             }
 
             // Border
             if (BorderColor.HasValue && BorderWidth > 0)
             {
-                sb.AppendLine($"{BorderColor.Value:F2} G");
-                sb.AppendLine($"{BorderWidth:F2} w");
+                sb.AppendLine(FormattableString.Invariant($"{BorderColor.Value:F2} G"));
+                sb.AppendLine(FormattableString.Invariant($"{BorderWidth:F2} w"));
                 var halfBorder = BorderWidth / 2;
-                sb.AppendLine($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S");
+                sb.AppendLine(FormattableString.Invariant($"{halfBorder:F2} {halfBorder:F2} {Width - BorderWidth:F2} {Height - BorderWidth:F2} re S"));
             }
 
             // Draw dropdown arrow
             var arrowWidth = Height * 0.8f;
             var arrowX = Width - arrowWidth;
-            sb.AppendLine($"{BorderColor ?? 0:F2} g");
-            sb.AppendLine($"{arrowX:F2} 0 {arrowWidth:F2} {Height:F2} re f");
+            sb.AppendLine(FormattableString.Invariant($"{BorderColor ?? 0:F2} g"));
+            sb.AppendLine(FormattableString.Invariant($"{arrowX:F2} 0 {arrowWidth:F2} {Height:F2} re f"));
 
             // Arrow triangle
             sb.AppendLine("1 g");
             var triSize = Height * 0.3f;
             var triCenterX = arrowX + arrowWidth / 2;
             var triCenterY = Height / 2;
-            sb.AppendLine($"{triCenterX - triSize / 2:F2} {triCenterY + triSize / 3:F2} m");
-            sb.AppendLine($"{triCenterX + triSize / 2:F2} {triCenterY + triSize / 3:F2} l");
-            sb.AppendLine($"{triCenterX:F2} {triCenterY - triSize / 2:F2} l");
+            sb.AppendLine(FormattableString.Invariant($"{triCenterX - triSize / 2:F2} {triCenterY + triSize / 3:F2} m"));
+            sb.AppendLine(FormattableString.Invariant($"{triCenterX + triSize / 2:F2} {triCenterY + triSize / 3:F2} l"));
+            sb.AppendLine(FormattableString.Invariant($"{triCenterX:F2} {triCenterY - triSize / 2:F2} l"));
             sb.AppendLine("f");
 
             // Display text
@@ -232,8 +232,8 @@ namespace PdfLib.Form
 
                 sb.AppendLine("BT");
                 sb.AppendLine(GetDefaultAppearance());
-                sb.AppendLine($"{padding:F2} {textY:F2} Td");
-                sb.AppendLine($"({EscapeString(displayText)}) Tj");
+                sb.AppendLine(FormattableString.Invariant($"{padding:F2} {textY:F2} Td"));
+                sb.AppendLine(FormattableString.Invariant($"({EscapeString(displayText)}) Tj"));
                 sb.AppendLine("ET");
             }
 
@@ -251,13 +251,13 @@ namespace PdfLib.Form
             {
                 if (value == display)
                 {
-                    optArray.Add(PdfString.Literal(value));
+                    optArray.Add(PdfString.FromText(value));
                 }
                 else
                 {
                     var optPair = new PdfArray();
-                    optPair.Add(PdfString.Literal(value));
-                    optPair.Add(PdfString.Literal(display));
+                    optPair.Add(PdfString.FromText(value));
+                    optPair.Add(PdfString.FromText(display));
                     optArray.Add(optPair);
                 }
             }
@@ -266,7 +266,7 @@ namespace PdfLib.Form
             // Selected value
             if (_selectedValue != null)
             {
-                dict.Set("V", PdfString.Literal(_selectedValue));
+                dict.Set("V", PdfString.FromText(_selectedValue));
             }
 
             return dict;
