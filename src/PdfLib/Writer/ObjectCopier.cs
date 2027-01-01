@@ -17,6 +17,7 @@ namespace PdfLib.Writer
         private const int MaxDepth = 200;
         private const int MaxReferenceChain = 32;
         private const int MaxRepeatedValues = 2000000;
+        private const int RepeatedPageCost = 100;
 
         // Parent is set anew. The others need parts of the document that are not copied.
         private static readonly HashSet<string> DroppedPageKeys =
@@ -150,8 +151,8 @@ namespace PdfLib.Writer
             if (depth > MaxDepth)
                 throw new WriterException("Objects are nested too deeply to copy them");
             // A small file can list the same large page any number of times.
-            if (_isRepeated && ++_repeatedValues > MaxRepeatedValues)
-                throw new WriterException("The same pages are repeated too often");
+            if (_isRepeated)
+                CountRepeated(1);
             switch (value)
             {
                 case PdfReference reference:
@@ -166,6 +167,13 @@ namespace PdfLib.Writer
                 default:
                     return value;
             }
+        }
+
+        private void CountRepeated(int cost)
+        {
+            _repeatedValues += cost;
+            if (_repeatedValues > MaxRepeatedValues)
+                throw new WriterException("The same pages are repeated too often");
         }
 
         private PdfDictionary CopyDictionary(PdfDictionary source, int depth)
@@ -191,6 +199,9 @@ namespace PdfLib.Writer
 
         private PdfDictionary CopyPage(PageNode page, PdfReference target, PdfReference parent, bool isRepeated)
         {
+            // Every page is an object of its own, even if it has hardly any entries.
+            if (isRepeated)
+                CountRepeated(RepeatedPageCost);
             var copy = new PdfDictionary();
             copy.Set("Type", PdfName.Create("Page"));
             copy.Set("Parent", parent);

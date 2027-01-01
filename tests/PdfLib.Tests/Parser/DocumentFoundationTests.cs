@@ -123,6 +123,17 @@ namespace PdfLib.Tests.Parser
         }
 
         [Fact]
+        public void PagesRepeatedTooOften_AreRefused()
+        {
+            byte[] File(int count) => Build(Many(3, i => i == 1 ? "<</Type /Catalog /Pages 2 0 R>>" : i == 2
+                ? "<</Kids [" + string.Concat(Enumerable.Repeat("3 0 R ", count)) + "]>>" : "<</Type /Page>>"));
+
+            PdfParser.FromBytes(new Merger().AddContent(File(500)).Merge()).GetPageCount().Should().Be(500);
+            Action merge = () => new Merger().AddContent(File(50000)).Merge();
+            merge.Should().Throw<WriterException>();
+        }
+
+        [Fact]
         public void RandomDamage_NeverCausesOtherExceptions()
         {
             var random = new Random(3);
