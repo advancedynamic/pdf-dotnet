@@ -29,11 +29,7 @@ namespace PdfLib.Parser.Objects
         /// </summary>
         public PdfStream() : base()
         {
-#if NET45
-            _data = new byte[0];
-#else
             _data = Array.Empty<byte>();
-#endif
             _isEncoded = false;
         }
 
@@ -350,13 +346,8 @@ namespace PdfLib.Parser.Objects
                 {
                     table.Add(new byte[] { (byte)i });
                 }
-#if NET45
-                table.Add(new byte[0]); // Clear table code (256)
-                table.Add(new byte[0]); // EOD code (257)
-#else
                 table.Add(Array.Empty<byte>()); // Clear table code (256)
                 table.Add(Array.Empty<byte>()); // EOD code (257)
-#endif
 
                 var bits = new BitReader(data);
                 var codeSize = 9;
@@ -375,13 +366,8 @@ namespace PdfLib.Parser.Objects
                         {
                             table.Add(new byte[] { (byte)i });
                         }
-#if NET45
-                        table.Add(new byte[0]);
-                        table.Add(new byte[0]);
-#else
                         table.Add(Array.Empty<byte>());
                         table.Add(Array.Empty<byte>());
-#endif
                         codeSize = 9;
                         prevCode = -1;
                         continue;

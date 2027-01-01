@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net45;net48;netstandard2.0;net8.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net48;netstandard2.0;net8.0;net10.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -21,11 +21,6 @@
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
-  <!-- .NET Framework 4.5 specific -->
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net45'">
-    <DefineConstants>$(DefineConstants);NET45;NETFRAMEWORK;NO_BOUNCYCASTLE;NO_ZXING</DefineConstants>
-  </PropertyGroup>
-
   <!-- .NET Framework 4.8 specific -->
   <PropertyGroup Condition="'$(TargetFramework)' == 'net48'">
     <DefineConstants>$(DefineConstants);NET48;NETFRAMEWORK</DefineConstants>
@@ -42,25 +37,18 @@
   </PropertyGroup>
 
   <!-- The layout engine needs APIs that the legacy frameworks lack -->
-  <ItemGroup Condition="'$(TargetFramework)' == 'net45' Or '$(TargetFramework)' == 'net48' Or '$(TargetFramework)' == 'netstandard2.0'">
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48' Or '$(TargetFramework)' == 'netstandard2.0'">
     <Compile Remove="Layout\**\*.cs" />
   </ItemGroup>
 
-  <!-- BouncyCastle for frameworks that support it (not net45) -->
-  <ItemGroup Condition="'$(TargetFramework)' != 'net45'">
+  <!-- BouncyCastle -->
+  <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
   </ItemGroup>
 
-  <!-- ZXing.Net for QR code generation (not net45) -->
-  <ItemGroup Condition="'$(TargetFramework)' != 'net45'">
+  <!-- ZXing.Net for QR code generation -->
+  <ItemGroup>
     <PackageReference Include="ZXing.Net" Version="0.16.9" />
-  </ItemGroup>
-
-  <!-- .NET Framework 4.5 packages -->
-  <ItemGroup Condition="'$(TargetFramework)' == 'net45'">
-    <Reference Include="System.IO.Compression" />
-    <PackageReference Include="System.ValueTuple" Version="4.5.0" />
-    <PackageReference Include="Microsoft.Net.Http" Version="2.2.29" />
   </ItemGroup>
 
   <!-- .NET Framework 4.8 packages -->

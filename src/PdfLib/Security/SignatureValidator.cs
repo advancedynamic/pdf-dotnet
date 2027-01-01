@@ -5,7 +5,6 @@ using System.Linq;
 using System.Security.Cryptography.X509Certificates;
 using PdfLib.Exception;
 using PdfLib.Parser.Objects;
-#if !NO_BOUNCYCASTLE
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Cms;
 using Org.BouncyCastle.Asn1.Ess;
@@ -23,7 +22,6 @@ using Org.BouncyCastle.X509.Store;
 using PdfLib.Security.Validation;
 using BcX509Certificate = Org.BouncyCastle.X509.X509Certificate;
 using SecurityException = PdfLib.Exception.SecurityException;
-#endif
 
 namespace PdfLib.Security
 {
@@ -141,7 +139,6 @@ namespace PdfLib.Security
         public List<string> Warnings { get; } = new List<string>();
     }
 
-#if !NO_BOUNCYCASTLE
     /// <summary>
     /// Validates digital signatures in PDF documents.
     /// Requires .NET Framework 4.8+, .NET Standard 2.0+, or .NET 8.0+.
@@ -698,5 +695,4 @@ namespace PdfLib.Security
             }
         }
     }
-#endif
 }

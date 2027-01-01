@@ -1,4 +1,3 @@
-#if !NO_BOUNCYCASTLE
 using System.Collections.Generic;
 using PdfLib.Exception;
 
@@ -150,4 +149,3 @@ namespace PdfLib.Security.Validation
         private static ParserException Damaged() => new ParserException("The signature value is damaged");
     }
 }
-#endif

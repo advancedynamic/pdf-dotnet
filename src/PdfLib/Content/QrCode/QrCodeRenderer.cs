@@ -1,4 +1,3 @@
-#if !NO_ZXING
 namespace PdfLib.Content.QrCode
 {
     /// <summary>
@@ -91,4 +90,3 @@ namespace PdfLib.Content.QrCode
         }
     }
 }
-#endif

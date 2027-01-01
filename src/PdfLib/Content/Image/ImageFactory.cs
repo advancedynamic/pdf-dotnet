@@ -75,7 +75,6 @@ namespace PdfLib.Content.Image
             }
         }
 
-#if !NET45
         /// <summary>
         /// Loads an image from a URL asynchronously.
         /// </summary>
@@ -88,7 +87,6 @@ namespace PdfLib.Content.Image
                 return FromBytes(data, url);
             }
         }
-#endif
 
         /// <summary>
         /// Creates a placeholder image (solid color).

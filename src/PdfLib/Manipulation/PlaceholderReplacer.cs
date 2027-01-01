@@ -1,4 +1,3 @@
-#if !NO_ZXING
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -624,4 +623,3 @@ namespace PdfLib.Manipulation
         }
     }
 }
-#endif

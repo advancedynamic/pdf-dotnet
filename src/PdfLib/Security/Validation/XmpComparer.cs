@@ -1,4 +1,3 @@
-#if !NO_BOUNCYCASTLE
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -126,4 +125,3 @@ namespace PdfLib.Security.Validation
         private static string Collapse(string text) => Regex.Replace(text, @"\s+", " ").Trim();
     }
 }
-#endif

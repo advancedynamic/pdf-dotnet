@@ -1,4 +1,3 @@
-#if !NO_BOUNCYCASTLE
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -1096,4 +1095,3 @@ namespace PdfLib.Security.Validation
         }
     }
 }
-#endif

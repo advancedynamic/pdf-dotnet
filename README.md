@@ -221,7 +221,7 @@ counts as changed, even if a certification allows it. Signing needs an RSA key a
 
 ## Supported Frameworks
 
-`AdvanceDynamic.Pdf` targets .NET Framework 4.5 and 4.8, .NET Standard 2.0, .NET 8 and .NET 10; the layout
+`AdvanceDynamic.Pdf` targets .NET Framework 4.8, .NET Standard 2.0, .NET 8 and .NET 10; the layout
 engine is in the .NET 8 and .NET 10 builds only. `AdvanceDynamic.Pdf.Rdlc` targets .NET 10.
 
 ## Building from Source
