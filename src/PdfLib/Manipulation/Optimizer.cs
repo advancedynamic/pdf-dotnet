@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
+using PdfLib.Exception;
+using PdfLib.Parser;
+using PdfLib.Parser.Objects;
+using PdfLib.Writer;
 
 namespace PdfLib.Manipulation
 {
@@ -39,18 +41,16 @@ namespace PdfLib.Manipulation
         /// </summary>
         public const int LevelMaximum = 3;
 
-        private byte[] _content;
-        private byte[] _optimizedContent;
-        private string _version = "1.7";
+        private const int MaxMergePasses = 10;
+
+        // Objects that are used only by what they say. Others, such as annotations, can be needed twice.
+        private static readonly HashSet<string> MergeableTypes =
+            new HashSet<string> { "Font", "FontDescriptor", "Encoding", "ExtGState" };
+
+        private LoadedDocument? _document;
+        private byte[]? _optimizedContent;
         private int _level = LevelStandard;
-        private int _compressionLevel = 6;
-        private bool _loaded;
-
-        private Dictionary<int, PdfObjectInfo> _objects = new Dictionary<int, PdfObjectInfo>();
-        private Dictionary<int, bool> _usedObjects = new Dictionary<int, bool>();
-        private Dictionary<int, int> _duplicates = new Dictionary<int, int>();
-        private Dictionary<int, int> _objectMap = new Dictionary<int, int>();
-
+        private bool _compress = true;
         private int _objectsRemoved;
         private int _duplicatesRemoved;
 
@@ -74,13 +74,7 @@ namespace PdfLib.Manipulation
         /// </summary>
         public Optimizer LoadFile(string filePath)
         {
-            if (!File.Exists(filePath))
-            {
-                throw new ArgumentException($"PDF file not found: {filePath}");
-            }
-
-            var content = File.ReadAllBytes(filePath);
-            return LoadContent(content);
+            return Use(LoadedDocument.FromFile(filePath));
         }
 
         /// <summary>
@@ -88,48 +82,15 @@ namespace PdfLib.Manipulation
         /// </summary>
         public Optimizer LoadContent(string content)
         {
-            if (string.IsNullOrEmpty(content))
-            {
-                throw new ArgumentException("Invalid PDF content");
-            }
-
-            return LoadContent(Encoding.GetEncoding("ISO-8859-1").GetBytes(content));
+            return Use(LoadedDocument.FromString(content));
         }
 
         /// <summary>
-        /// Load PDF from byte array.
+        /// Load PDF from byte array. The array must not be changed afterwards.
         /// </summary>
         public Optimizer LoadContent(byte[] content)
         {
-            if (content == null || content.Length < 5)
-            {
-                throw new ArgumentException("Invalid PDF content");
-            }
-
-            var header = Encoding.ASCII.GetString(content, 0, Math.Min(5, content.Length));
-            if (!header.StartsWith("%PDF-"))
-            {
-                throw new ArgumentException("Invalid PDF content");
-            }
-
-            _content = content;
-            _optimizedContent = null;
-            _objects = new Dictionary<int, PdfObjectInfo>();
-            _usedObjects = new Dictionary<int, bool>();
-            _duplicates = new Dictionary<int, int>();
-            _objectMap = new Dictionary<int, int>();
-            _objectsRemoved = 0;
-            _duplicatesRemoved = 0;
-            _loaded = true;
-
-            // Extract version
-            var versionStr = Encoding.ASCII.GetString(content, 5, Math.Min(3, content.Length - 5));
-            if (versionStr.Length >= 3 && char.IsDigit(versionStr[0]))
-            {
-                _version = versionStr.Substring(0, 3);
-            }
-
-            return this;
+            return Use(LoadedDocument.FromBytes(content));
         }
 
         /// <summary>
@@ -144,56 +105,53 @@ namespace PdfLib.Manipulation
 
             _level = level;
 
-            // Set compression level based on optimization level
-            switch (level)
-            {
-                case LevelMinimal:
-                    _compressionLevel = 6;
-                    break;
-                case LevelStandard:
-                case LevelMaximum:
-                    _compressionLevel = 9;
-                    break;
-            }
-
             return this;
         }
 
         /// <summary>
-        /// Set compression level (0-9).
+        /// Set compression level (0-9). With 0, streams stay as they are; all others mean the best compression.
         /// </summary>
         public Optimizer SetCompressionLevel(int level)
         {
-            _compressionLevel = Math.Max(0, Math.Min(9, level));
+            _compress = level > 0;
             return this;
         }
 
         /// <summary>
-        /// Optimize the PDF and return content.
+        /// Optimize the PDF and return content. This is the original file if it cannot be made smaller.
+        /// Encrypted and signed documents are refused.
         /// </summary>
         public byte[] Optimize()
         {
-            EnsureLoaded();
+            var document = Document;
+            var source = new PdfWriter();
+            var copier = new ObjectCopier(document.Reader, source);
+            copier.CopyDocument();
+            if (copier.HadSignatures)
+                throw new SecurityException("Cannot optimize a signed document: its signatures would become invalid");
 
-            // Extract all objects
-            ExtractObjects();
-
-            // Remove unused objects (standard and maximum levels)
-            if (_level >= LevelStandard)
+            if (_compress)
             {
-                RemoveUnusedObjects();
+                for (var number = 1; number <= source.ObjectCount; number++)
+                {
+                    var reference = new PdfReference(number);
+                    if (source.GetObject(reference) is PdfStream stream)
+                        source.SetObject(reference, OptimizeStream(stream, source));
+                }
             }
 
-            // Remove duplicate objects (maximum level only)
-            if (_level >= LevelMaximum)
+            var duplicates = _level >= LevelMaximum ? FindDuplicates(source) : new Dictionary<int, int>();
+            var result = Rebuild(source, duplicates);
+            var original = document.Reader.Entries.Values.Count(entry => entry.Kind != EntryKind.Free);
+            _duplicatesRemoved = duplicates.Count;
+            _objectsRemoved = Math.Max(0, original - source.ObjectCount);
+            if (result.Length >= document.Content.Length)
             {
-                RemoveDuplicateObjects();
+                result = (byte[])document.Content.Clone();
+                _duplicatesRemoved = _objectsRemoved = 0;
             }
 
-            // Rebuild PDF with optimized objects
-            _optimizedContent = RebuildPdf();
-
-            return _optimizedContent;
+            return _optimizedContent = result;
         }
 
         /// <summary>
@@ -201,11 +159,7 @@ namespace PdfLib.Manipulation
         /// </summary>
         public string GetOptimizedContent()
         {
-            if (_optimizedContent == null)
-            {
-                Optimize();
-            }
-            return Encoding.GetEncoding("ISO-8859-1").GetString(_optimizedContent);
+            return Encoding.GetEncoding("ISO-8859-1").GetString(_optimizedContent ?? Optimize());
         }
 
         /// <summary>
@@ -213,8 +167,7 @@ namespace PdfLib.Manipulation
         /// </summary>
         public bool Save(string outputPath)
         {
-            var content = Optimize();
-            File.WriteAllBytes(outputPath, content);
+            File.WriteAllBytes(outputPath, Optimize());
             return true;
         }
 
@@ -231,486 +184,169 @@ namespace PdfLib.Manipulation
         /// </summary>
         public OptimizationStatistics GetStatistics()
         {
-            var originalSize = _content != null ? _content.Length : 0;
-            var optimizedSize = _optimizedContent != null ? _optimizedContent.Length : originalSize;
-
-            double ratio = 0.0;
-            if (originalSize > 0)
-            {
-                ratio = (1 - ((double)optimizedSize / originalSize)) * 100;
-            }
-
+            var originalSize = _document?.Content.Length ?? 0;
+            var optimizedSize = _optimizedContent?.Length ?? originalSize;
             return new OptimizationStatistics
             {
                 OriginalSize = originalSize,
                 OptimizedSize = optimizedSize,
-                CompressionRatio = Math.Round(ratio, 2),
+                CompressionRatio = originalSize > 0 ? Math.Round((1 - (double)optimizedSize / originalSize) * 100, 2) : 0,
                 ObjectsRemoved = _objectsRemoved,
                 DuplicatesRemoved = _duplicatesRemoved
             };
         }
 
-        private void EnsureLoaded()
+        private LoadedDocument Document => LoadedDocument.Require(_document);
+
+        private Optimizer Use(LoadedDocument document)
         {
-            if (!_loaded)
-            {
-                throw new InvalidOperationException("No PDF loaded. Call LoadFile() or LoadContent() first.");
-            }
+            _document = document;
+            _optimizedContent = null;
+            _objectsRemoved = _duplicatesRemoved = 0;
+            return this;
         }
 
-        private void ExtractObjects()
+        /// <summary>Gets a smaller version of a stream, or the stream itself.</summary>
+        private PdfStream OptimizeStream(PdfStream stream, PdfWriter writer)
         {
-            var contentStr = Encoding.GetEncoding("ISO-8859-1").GetString(_content);
+            // Data in another file, or metadata that other programs look for as plain text.
+            if (stream.Has("F") || (Resolve(stream.Get("Type")) as PdfName)?.Value == "Metadata")
+                return stream;
 
-            // Match objects: "n 0 obj ... endobj"
-            var pattern = new Regex(@"(\d+)\s+0\s+obj\s*(.*?)\s*endobj", RegexOptions.Singleline);
-            var matches = pattern.Matches(contentStr);
+            var filter = Resolve(stream.Get("Filter"));
+            if (filter is PdfArray { Count: 0 } || filter is PdfNull)
+                filter = null;
+            else if (filter is PdfArray { Count: 1 } list)
+                filter = Resolve(list[0]);
 
-            foreach (Match match in matches)
+            byte[] plain;
+            if (filter == null)
             {
-                var objNum = int.Parse(match.Groups[1].Value);
-                var objContent = match.Groups[2].Value;
-
-                // Separate stream data if present
-                var stream = new byte[0];
-                var streamPattern = new Regex(@"(.*)stream\r?\n(.*?)\r?\nendstream", RegexOptions.Singleline);
-                var streamMatch = streamPattern.Match(objContent);
-
-                if (streamMatch.Success)
+                plain = stream.RawData;
+            }
+            else if ((filter as PdfName)?.Value == "FlateDecode" && _level >= LevelStandard)
+            {
+                // A predictor is applied before the compression, so it is not affected.
+                var compressed = new PdfDictionary().Set("Filter", PdfName.Create("FlateDecode"));
+                try
                 {
-                    objContent = streamMatch.Groups[1].Value;
-                    var streamStr = streamMatch.Groups[2].Value;
-                    var streamBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(streamStr);
-
-                    // Try to compress stream
-                    stream = OptimizeStream(objContent, streamBytes);
+                    plain = new StreamDecoder(value => value, isStrict: true).Decode(compressed, stream.RawData);
                 }
-
-                _objects[objNum] = new PdfObjectInfo
+                catch (PdfException)
                 {
-                    Content = objContent,
-                    Stream = stream
-                };
+                    return stream;
+                }
+            }
+            else
+            {
+                return stream;
+            }
+
+            var data = plain.Length == 0 ? plain : new PdfStream().SetData(plain).RawData;
+            if (data.Length == 0 || data.Length >= stream.RawData.Length)
+                return stream;
+            var result = new PdfDictionary(stream).Set("Filter", PdfName.Create("FlateDecode"));
+            if (filter == null)
+                result.Remove("DecodeParms");
+            return new PdfStream(result, data, true);
+
+            PdfObject? Resolve(PdfObject? value)
+            {
+                for (var i = 0; value is PdfReference reference && i < 32; i++)
+                    value = writer.GetObject(reference);
+                return value;
             }
         }
 
-        private byte[] OptimizeStream(string dictionary, byte[] streamData)
+        /// <summary>Gets the numbers of objects that can be replaced with an identical one, and the number of that.</summary>
+        private static Dictionary<int, int> FindDuplicates(PdfWriter writer)
         {
-            // Check if already compressed
-            if (dictionary.Contains("/Filter"))
+            var candidates = new SortedDictionary<int, PdfObject>();
+            for (var number = 1; number <= writer.ObjectCount; number++)
             {
-                // Already has a filter, check if it's FlateDecode
-                if (dictionary.Contains("/FlateDecode"))
+                var value = writer.GetObject(new PdfReference(number))!;
+                if (value is PdfStream || (value is PdfDictionary dictionary && MergeableTypes.Contains(dictionary.GetTypeName() ?? "")))
+                    candidates[number] = value;
+            }
+
+            var duplicates = new Dictionary<int, int>();
+            using var hash = SHA256.Create();
+            for (var pass = 0; pass < MaxMergePasses; pass++)
+            {
+                // Objects can become identical once the objects they refer to are merged.
+                var known = new Dictionary<string, int>();
+                var found = new List<int>();
+                foreach (var item in candidates)
                 {
-                    // Try to re-compress with higher level
-                    var decompressed = TryDecompress(streamData);
-                    if (decompressed != null)
+                    using var data = new MemoryStream();
+                    new ObjectWriter(data).WriteIndirectObject(1, 0, ReplaceReferences(item.Value, duplicates));
+                    var key = Convert.ToBase64String(hash.ComputeHash(data.ToArray()));
+                    if (known.TryGetValue(key, out var first))
                     {
-                        var recompressed = TryCompress(decompressed);
-                        if (recompressed != null && recompressed.Length < streamData.Length)
-                        {
-                            return recompressed;
-                        }
+                        duplicates[item.Key] = first;
+                        found.Add(item.Key);
+                    }
+                    else
+                    {
+                        known[key] = item.Key;
                     }
                 }
-                return streamData;
+
+                if (found.Count == 0)
+                    break;
+                foreach (var number in found)
+                    candidates.Remove(number);
+                foreach (var number in duplicates.Keys.ToList())
+                {
+                    if (duplicates.TryGetValue(duplicates[number], out var target))
+                        duplicates[number] = target;
+                }
             }
 
-            // Compress uncompressed stream
-            var compressed = TryCompress(streamData);
-            if (compressed != null && compressed.Length < streamData.Length)
-            {
-                return compressed;
-            }
-
-            return streamData;
+            return duplicates;
         }
 
-        private byte[] TryCompress(byte[] data)
+        private static byte[] Rebuild(PdfWriter source, Dictionary<int, int> duplicates)
         {
-            try
+            if (duplicates.Count == 0)
+                return source.ToArray();
+
+            var writer = new PdfWriter { Version = source.Version, FirstId = source.FirstId };
+            var numbers = new Dictionary<int, int>();
+            for (var number = 1; number <= source.ObjectCount; number++)
             {
-                using (var output = new MemoryStream())
-                {
-                    // Write zlib header
-                    output.WriteByte(0x78);
-                    output.WriteByte(0x9C);
-
-                    using (var deflate = new DeflateStream(output, CompressionLevel.Optimal, true))
-                    {
-                        deflate.Write(data, 0, data.Length);
-                    }
-
-                    // Calculate Adler-32 checksum
-                    var checksum = CalculateAdler32(data);
-                    output.WriteByte((byte)(checksum >> 24));
-                    output.WriteByte((byte)(checksum >> 16));
-                    output.WriteByte((byte)(checksum >> 8));
-                    output.WriteByte((byte)checksum);
-
-                    return output.ToArray();
-                }
+                if (!duplicates.ContainsKey(number))
+                    numbers[number] = writer.ReserveObject().ObjectNumber;
             }
-            catch
-            {
-                return null;
-            }
+
+            var mapping = new Dictionary<int, int>(numbers);
+            foreach (var item in duplicates)
+                mapping[item.Key] = numbers[item.Value];
+            foreach (var item in numbers)
+                writer.SetObject(new PdfReference(item.Value), ReplaceReferences(source.GetObject(new PdfReference(item.Key))!, mapping));
+
+            writer.Root = new PdfReference(mapping[source.Root!.ObjectNumber]);
+            if (source.Info != null)
+                writer.Info = new PdfReference(mapping[source.Info.ObjectNumber]);
+            return writer.ToArray();
         }
 
-        private byte[] TryDecompress(byte[] data)
+        private static PdfObject ReplaceReferences(PdfObject value, Dictionary<int, int> numbers)
         {
-            try
+            switch (value)
             {
-                if (data.Length < 2)
-                {
-                    return null;
-                }
-
-                using (var input = new MemoryStream(data))
-                {
-                    // Skip zlib header if present
-                    if (data[0] == 0x78)
-                    {
-                        input.ReadByte();
-                        input.ReadByte();
-                    }
-
-                    using (var deflate = new DeflateStream(input, CompressionMode.Decompress))
-                    using (var output = new MemoryStream())
-                    {
-                        deflate.CopyTo(output);
-                        return output.ToArray();
-                    }
-                }
+                case PdfReference reference:
+                    return numbers.TryGetValue(reference.ObjectNumber, out var number) ? new PdfReference(number) : reference;
+                case PdfArray array:
+                    return new PdfArray(array.Select(item => ReplaceReferences(item, numbers)));
+                case PdfDictionary dictionary:
+                    var copy = new PdfDictionary();
+                    foreach (var entry in dictionary)
+                        copy.Set(entry.Key, ReplaceReferences(entry.Value, numbers));
+                    return dictionary is PdfStream stream ? new PdfStream(copy, stream.RawData, stream.IsEncoded) : copy;
+                default:
+                    return value;
             }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private uint CalculateAdler32(byte[] data)
-        {
-            uint a = 1, b = 0;
-            foreach (var byte_ in data)
-            {
-                a = (a + byte_) % 65521;
-                b = (b + a) % 65521;
-            }
-            return (b << 16) | a;
-        }
-
-        private void RemoveUnusedObjects()
-        {
-            var contentStr = Encoding.GetEncoding("ISO-8859-1").GetString(_content);
-
-            // Find root object
-            var rootMatch = Regex.Match(contentStr, @"/Root\s+(\d+)\s+\d+\s+R");
-            if (rootMatch.Success)
-            {
-                var rootNum = int.Parse(rootMatch.Groups[1].Value);
-                TraceReferences(rootNum);
-            }
-
-            // Find info object
-            var infoMatch = Regex.Match(contentStr, @"/Info\s+(\d+)\s+\d+\s+R");
-            if (infoMatch.Success)
-            {
-                var infoNum = int.Parse(infoMatch.Groups[1].Value);
-                TraceReferences(infoNum);
-            }
-
-            // Count removed objects
-            var originalCount = _objects.Count;
-            var keysToRemove = _objects.Keys.Where(k => !_usedObjects.ContainsKey(k)).ToList();
-            foreach (var key in keysToRemove)
-            {
-                _objects.Remove(key);
-            }
-            _objectsRemoved = originalCount - _objects.Count;
-        }
-
-        private void TraceReferences(int objNum)
-        {
-            if (_usedObjects.ContainsKey(objNum) || !_objects.ContainsKey(objNum))
-            {
-                return;
-            }
-
-            _usedObjects[objNum] = true;
-
-            var content = _objects[objNum].Content;
-
-            // Find all references in this object
-            var refMatches = Regex.Matches(content, @"(\d+)\s+\d+\s+R");
-            foreach (Match match in refMatches)
-            {
-                var refNum = int.Parse(match.Groups[1].Value);
-                TraceReferences(refNum);
-            }
-        }
-
-        private void RemoveDuplicateObjects()
-        {
-            var hashes = new Dictionary<string, int>();
-
-            var keysToRemove = new List<int>();
-
-            foreach (var kvp in _objects)
-            {
-                var objNum = kvp.Key;
-                var obj = kvp.Value;
-
-                var hashInput = obj.Content + Encoding.GetEncoding("ISO-8859-1").GetString(obj.Stream);
-                var hash = ComputeMd5Hash(hashInput);
-
-                if (hashes.ContainsKey(hash))
-                {
-                    // This is a duplicate
-                    _duplicates[objNum] = hashes[hash];
-                    keysToRemove.Add(objNum);
-                    _duplicatesRemoved++;
-                }
-                else
-                {
-                    hashes[hash] = objNum;
-                }
-            }
-
-            foreach (var key in keysToRemove)
-            {
-                _objects.Remove(key);
-            }
-        }
-
-        private string ComputeMd5Hash(string input)
-        {
-            using (var md5 = MD5.Create())
-            {
-                var inputBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(input);
-                var hashBytes = md5.ComputeHash(inputBytes);
-                var sb = new StringBuilder();
-                foreach (var b in hashBytes)
-                {
-                    sb.Append(b.ToString("x2"));
-                }
-                return sb.ToString();
-            }
-        }
-
-        private byte[] RebuildPdf()
-        {
-            var output = new StringBuilder();
-            output.Append($"%PDF-{_version}\n");
-            output.Append("%\xE2\xE3\xCF\xD3\n"); // Binary marker
-
-            var offsets = new Dictionary<int, int>();
-            var newObjNum = 1;
-
-            // Create object number mapping
-            foreach (var oldNum in _objects.Keys.OrderBy(k => k))
-            {
-                _objectMap[oldNum] = newObjNum++;
-            }
-
-            // Add duplicate mappings
-            foreach (var kvp in _duplicates)
-            {
-                var oldNum = kvp.Key;
-                var targetNum = kvp.Value;
-                if (_objectMap.ContainsKey(targetNum))
-                {
-                    _objectMap[oldNum] = _objectMap[targetNum];
-                }
-            }
-
-            // Write objects
-            var binaryStreams = new Dictionary<int, byte[]>();
-
-            foreach (var kvp in _objects.OrderBy(k => k.Key))
-            {
-                var oldNum = kvp.Key;
-                var obj = kvp.Value;
-                var newNum = _objectMap[oldNum];
-                offsets[newNum] = output.Length;
-
-                // Update references in content
-                var content = UpdateReferences(obj.Content);
-
-                output.Append($"{newNum} 0 obj\n");
-
-                if (obj.Stream != null && obj.Stream.Length > 0)
-                {
-                    // Update dictionary with new stream length
-                    var streamLen = obj.Stream.Length;
-                    content = Regex.Replace(content, @"/Length\s+\d+", $"/Length {streamLen}");
-
-                    // Add filter if we compressed
-                    if (!content.Contains("/Filter") && IsCompressed(obj.Stream))
-                    {
-                        content = content.TrimEnd();
-                        if (!content.EndsWith(">>"))
-                        {
-                            content += "\n/Filter /FlateDecode\n>>";
-                        }
-                        else
-                        {
-                            content = content.Substring(0, content.Length - 2) + "\n/Filter /FlateDecode\n>>";
-                        }
-                    }
-
-                    output.Append($"{content}\nstream\n");
-                    binaryStreams[newNum] = obj.Stream;
-                    output.Append($"STREAM_PLACEHOLDER_{newNum}");
-                    output.Append("\nendstream\n");
-                }
-                else
-                {
-                    output.Append($"{content}\n");
-                }
-
-                output.Append("endobj\n");
-            }
-
-            // Convert to bytes and replace stream placeholders
-            var outputStr = output.ToString();
-            var outputBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(outputStr);
-
-            // Replace stream placeholders with actual binary data
-            foreach (var kvp in binaryStreams)
-            {
-                var placeholder = $"STREAM_PLACEHOLDER_{kvp.Key}";
-                var placeholderBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(placeholder);
-                var pos = FindBytes(outputBytes, placeholderBytes);
-                if (pos >= 0)
-                {
-                    var newOutput = new byte[outputBytes.Length - placeholderBytes.Length + kvp.Value.Length];
-                    Array.Copy(outputBytes, 0, newOutput, 0, pos);
-                    Array.Copy(kvp.Value, 0, newOutput, pos, kvp.Value.Length);
-                    Array.Copy(outputBytes, pos + placeholderBytes.Length, newOutput, pos + kvp.Value.Length, outputBytes.Length - pos - placeholderBytes.Length);
-                    outputBytes = newOutput;
-
-                    // Update offsets for objects after this one
-                    var diff = kvp.Value.Length - placeholderBytes.Length;
-                    foreach (var key in offsets.Keys.ToList())
-                    {
-                        if (offsets[key] > pos)
-                        {
-                            offsets[key] += diff;
-                        }
-                    }
-                }
-            }
-
-            // Write xref table
-            var xrefOffset = outputBytes.Length;
-            var numObjects = _objects.Count + 1;
-
-            var xref = new StringBuilder();
-            xref.Append("xref\n");
-            xref.Append($"0 {numObjects}\n");
-            xref.Append("0000000000 65535 f \n");
-
-            for (var i = 1; i < numObjects; i++)
-            {
-                var offset = offsets.ContainsKey(i) ? offsets[i] : 0;
-                xref.Append($"{offset:D10} 00000 n \n");
-            }
-
-            // Find root and info in mapped objects
-            var contentStr = Encoding.GetEncoding("ISO-8859-1").GetString(_content);
-            var rootNum = 1;
-            int? infoNum = null;
-
-            var rootMatch = Regex.Match(contentStr, @"/Root\s+(\d+)\s+\d+\s+R");
-            if (rootMatch.Success)
-            {
-                var oldRoot = int.Parse(rootMatch.Groups[1].Value);
-                if (_objectMap.ContainsKey(oldRoot))
-                {
-                    rootNum = _objectMap[oldRoot];
-                }
-            }
-
-            var infoMatch = Regex.Match(contentStr, @"/Info\s+(\d+)\s+\d+\s+R");
-            if (infoMatch.Success)
-            {
-                var oldInfo = int.Parse(infoMatch.Groups[1].Value);
-                if (_objectMap.ContainsKey(oldInfo))
-                {
-                    infoNum = _objectMap[oldInfo];
-                }
-            }
-
-            // Write trailer
-            xref.Append("trailer\n");
-            xref.Append("<<\n");
-            xref.Append($"/Size {numObjects}\n");
-            xref.Append($"/Root {rootNum} 0 R\n");
-            if (infoNum.HasValue)
-            {
-                xref.Append($"/Info {infoNum.Value} 0 R\n");
-            }
-            xref.Append(">>\n");
-            xref.Append("startxref\n");
-            xref.Append($"{xrefOffset}\n");
-            xref.Append("%%EOF\n");
-
-            var xrefBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(xref.ToString());
-
-            // Combine output and xref
-            var result = new byte[outputBytes.Length + xrefBytes.Length];
-            Array.Copy(outputBytes, 0, result, 0, outputBytes.Length);
-            Array.Copy(xrefBytes, 0, result, outputBytes.Length, xrefBytes.Length);
-
-            return result;
-        }
-
-        private string UpdateReferences(string content)
-        {
-            return Regex.Replace(content, @"(\d+)\s+(\d+)\s+R", match =>
-            {
-                var oldNum = int.Parse(match.Groups[1].Value);
-                var newNum = _objectMap.ContainsKey(oldNum) ? _objectMap[oldNum] : oldNum;
-                return $"{newNum} 0 R";
-            });
-        }
-
-        private bool IsCompressed(byte[] data)
-        {
-            // Check for zlib header (0x78)
-            if (data.Length >= 2)
-            {
-                return data[0] == 0x78;
-            }
-            return false;
-        }
-
-        private int FindBytes(byte[] haystack, byte[] needle)
-        {
-            for (var i = 0; i <= haystack.Length - needle.Length; i++)
-            {
-                var found = true;
-                for (var j = 0; j < needle.Length; j++)
-                {
-                    if (haystack[i + j] != needle[j])
-                    {
-                        found = false;
-                        break;
-                    }
-                }
-                if (found)
-                {
-                    return i;
-                }
-            }
-            return -1;
-        }
-
-        private class PdfObjectInfo
-        {
-            public string Content { get; set; }
-            public byte[] Stream { get; set; }
         }
     }
 

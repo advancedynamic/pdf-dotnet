@@ -20,9 +20,7 @@ namespace PdfLib.Manipulation
     /// </example>
     public sealed class Splitter
     {
-        private byte[] _content;
-        private string _version = "1.7";
-        private bool _loaded;
+        private LoadedDocument? _document;
 
         /// <summary>
         /// Creates a new Splitter instance.
@@ -44,13 +42,7 @@ namespace PdfLib.Manipulation
         /// </summary>
         public Splitter LoadFile(string filePath)
         {
-            if (!File.Exists(filePath))
-            {
-                throw new ArgumentException($"PDF file not found: {filePath}");
-            }
-
-            var content = File.ReadAllBytes(filePath);
-            return LoadContent(content);
+            return Use(LoadedDocument.FromFile(filePath));
         }
 
         /// <summary>
@@ -58,41 +50,15 @@ namespace PdfLib.Manipulation
         /// </summary>
         public Splitter LoadContent(string content)
         {
-            if (string.IsNullOrEmpty(content))
-            {
-                throw new ArgumentException("Invalid PDF content");
-            }
-
-            return LoadContent(Encoding.GetEncoding("ISO-8859-1").GetBytes(content));
+            return Use(LoadedDocument.FromString(content));
         }
 
         /// <summary>
-        /// Load PDF from byte array.
+        /// Load PDF from byte array. The array must not be changed afterwards.
         /// </summary>
         public Splitter LoadContent(byte[] content)
         {
-            if (content == null || content.Length < 5)
-            {
-                throw new ArgumentException("Invalid PDF content");
-            }
-
-            var header = Encoding.ASCII.GetString(content, 0, Math.Min(5, content.Length));
-            if (!header.StartsWith("%PDF-"))
-            {
-                throw new ArgumentException("Invalid PDF content");
-            }
-
-            _content = content;
-            _loaded = true;
-
-            // Extract version
-            var versionStr = Encoding.ASCII.GetString(content, 5, Math.Min(3, content.Length - 5));
-            if (versionStr.Length >= 3 && char.IsDigit(versionStr[0]))
-            {
-                _version = versionStr.Substring(0, 3);
-            }
-
-            return this;
+            return Use(LoadedDocument.FromBytes(content));
         }
 
         /// <summary>
@@ -100,8 +66,7 @@ namespace PdfLib.Manipulation
         /// </summary>
         public int GetPageCount()
         {
-            EnsureLoaded();
-            return PageTree.Collect(DocumentReader.Open(_content)).Count;
+            return Document.PageCount;
         }
 
         /// <summary>
@@ -119,11 +84,9 @@ namespace PdfLib.Manipulation
         /// <param name="pages">Page numbers (1-indexed) or range string</param>
         public SplitResult ExtractPages(int[] pages)
         {
-            EnsureLoaded();
-
             var merger = new Merger();
-            merger.SetVersion(_version);
-            merger.AddContent(_content, pages);
+            merger.SetVersion(Document.Reader.Version);
+            merger.AddContent(Document.Content, pages);
 
             return new SplitResult(merger.Merge());
         }
@@ -134,11 +97,9 @@ namespace PdfLib.Manipulation
         /// <param name="range">Range string like "1-5", "1,3,5", "1-3,5,7-9"</param>
         public SplitResult ExtractPages(string range)
         {
-            EnsureLoaded();
-
             var merger = new Merger();
-            merger.SetVersion(_version);
-            merger.AddContent(_content, range);
+            merger.SetVersion(Document.Reader.Version);
+            merger.AddContent(Document.Content, range);
 
             return new SplitResult(merger.Merge());
         }
@@ -151,8 +112,6 @@ namespace PdfLib.Manipulation
         /// <returns>Created file paths</returns>
         public Dictionary<int, string> SplitToFiles(string outputDir, string prefix = "page_")
         {
-            EnsureLoaded();
-
             if (!Directory.Exists(outputDir))
             {
                 Directory.CreateDirectory(outputDir);
@@ -178,8 +137,6 @@ namespace PdfLib.Manipulation
         /// <returns>Array of results</returns>
         public SplitResult[] SplitByPageCount(int pagesPerChunk)
         {
-            EnsureLoaded();
-
             if (pagesPerChunk < 1)
             {
                 throw new ArgumentException("Pages per chunk must be at least 1");
@@ -205,8 +162,6 @@ namespace PdfLib.Manipulation
         /// <returns>Array of results</returns>
         public SplitResult[] SplitAtPages(int[] splitPoints)
         {
-            EnsureLoaded();
-
             var sortedPoints = splitPoints.OrderBy(x => x).ToArray();
             var pageCount = GetPageCount();
             var chunks = new List<SplitResult>();
@@ -237,8 +192,6 @@ namespace PdfLib.Manipulation
         /// </summary>
         public SplitResult ExtractOddPages()
         {
-            EnsureLoaded();
-
             var pageCount = GetPageCount();
             var oddPages = new List<int>();
 
@@ -255,8 +208,6 @@ namespace PdfLib.Manipulation
         /// </summary>
         public SplitResult ExtractEvenPages()
         {
-            EnsureLoaded();
-
             var pageCount = GetPageCount();
             var evenPages = new List<int>();
 
@@ -273,8 +224,6 @@ namespace PdfLib.Manipulation
         /// </summary>
         public SplitResult ExtractReversed()
         {
-            EnsureLoaded();
-
             var pageCount = GetPageCount();
             var reversed = Enumerable.Range(1, pageCount).Reverse().ToArray();
 
@@ -286,8 +235,6 @@ namespace PdfLib.Manipulation
         /// </summary>
         public SplitResult ExtractFirst(int count)
         {
-            EnsureLoaded();
-
             var pageCount = GetPageCount();
             count = Math.Min(count, pageCount);
             var pages = Enumerable.Range(1, count).ToArray();
@@ -300,8 +247,6 @@ namespace PdfLib.Manipulation
         /// </summary>
         public SplitResult ExtractLast(int count)
         {
-            EnsureLoaded();
-
             var pageCount = GetPageCount();
             count = Math.Min(count, pageCount);
             var pages = Enumerable.Range(pageCount - count + 1, count).ToArray();
@@ -316,8 +261,6 @@ namespace PdfLib.Manipulation
         /// <param name="to">End page (1-indexed, inclusive)</param>
         public SplitResult ExtractRange(int from, int to)
         {
-            EnsureLoaded();
-
             var pageCount = GetPageCount();
             from = Math.Max(1, from);
             to = Math.Min(to, pageCount);
@@ -331,12 +274,12 @@ namespace PdfLib.Manipulation
             return ExtractPages(pages);
         }
 
-        private void EnsureLoaded()
+        private LoadedDocument Document => LoadedDocument.Require(_document);
+
+        private Splitter Use(LoadedDocument document)
         {
-            if (!_loaded)
-            {
-                throw new InvalidOperationException("No PDF loaded. Call LoadFile() or LoadContent() first.");
-            }
+            _document = document;
+            return this;
         }
     }
 }

@@ -39,8 +39,11 @@ namespace PdfLib.Parser
     /// <summary>A stream that refers to its bytes in the file.</summary>
     internal sealed class StreamSlice : PdfDictionary
     {
-        public StreamSlice(PdfDictionary dictionary, int start, int length)
+        private readonly Func<byte[], byte[]>? _decrypt;
+
+        public StreamSlice(PdfDictionary dictionary, int start, int length, Func<byte[], byte[]>? decrypt = null)
         {
+            _decrypt = decrypt;
             foreach (var entry in dictionary)
                 Set(entry.Key, entry.Value);
             Start = start;
@@ -50,6 +53,14 @@ namespace PdfLib.Parser
         public int Start { get; }
 
         public int Length { get; }
+
+        /// <summary>Gets a copy of the data, which is still encoded but no longer encrypted.</summary>
+        public byte[] CopyData(byte[] file)
+        {
+            var copy = new byte[Length];
+            Buffer.BlockCopy(file, Start, copy, 0, copy.Length);
+            return _decrypt == null ? copy : _decrypt(copy);
+        }
     }
 
     /// <summary>
@@ -161,12 +172,7 @@ namespace PdfLib.Parser
             return value is StreamSlice slice ? new PdfStream(slice, CopyData(slice), true) : value;
         }
 
-        private byte[] CopyData(StreamSlice stream)
-        {
-            var copy = new byte[stream.Length];
-            Buffer.BlockCopy(_data, stream.Start, copy, 0, copy.Length);
-            return copy;
-        }
+        private byte[] CopyData(StreamSlice stream) => stream.CopyData(_data);
 
         /// <summary>Gets a dictionary that is not a stream.</summary>
         public PdfDictionary? GetDictionary(PdfObject? value)
@@ -635,7 +641,9 @@ namespace PdfLib.Parser
 
             if (cursor.HasDuplicate)
                 _ambiguous.Add(number);
-            return value;
+            return Decryptor == null || number == _encryptionNumber
+                ? value
+                : Decryptor.Decrypt(value, number, _generations[number]);
         }
 
         private PdfObject ReadBody(TokenReader cursor, bool mayLookUp)
@@ -701,8 +709,6 @@ namespace PdfLib.Parser
                 !(GetObject(number) is StreamSlice stream) || GetName(stream.Get("Type")) != "ObjStm")
                 throw new ParserException("Object stream " + number + " is missing");
 
-            if (_isLenient && IsEncrypted)
-                throw new SecurityException("The document is encrypted, which is not supported yet.");
             return _containers[number] = ReadContainer(number, stream);
         }
 

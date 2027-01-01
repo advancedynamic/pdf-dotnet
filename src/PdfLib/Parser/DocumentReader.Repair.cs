@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using PdfLib.Exception;
 using PdfLib.Parser.Objects;
+using PdfLib.Security;
 
 namespace PdfLib.Parser
 {
@@ -20,8 +21,12 @@ namespace PdfLib.Parser
         private int _endstreamFrom;
         private int _endstreamAt = -1;
 
-        private DocumentReader(byte[] data)
+        private readonly string? _password;
+        private int _encryptionNumber;
+
+        private DocumentReader(byte[] data, string? password)
         {
+            _password = password;
             // Offsets count from the header, which some files have behind other data.
             var header = Find(data, "%PDF-", 0, Math.Min(data.Length, HeaderSearchLength));
             if (header > 0)
@@ -39,6 +44,7 @@ namespace PdfLib.Parser
             try
             {
                 Trailer = ReadSections(FindStartXref());
+                StartDecryption();
             }
             catch (System.Exception e) when (IsDamage(e))
             {
@@ -51,6 +57,7 @@ namespace PdfLib.Parser
             var entries = new Dictionary<int, XrefEntry>(_entries);
             var trailer = Trailer;
             var isEncrypted = IsEncrypted;
+            var decryptor = Decryptor;
             try
             {
                 Rebuild(new ParserException("The document has no catalog"));
@@ -61,6 +68,7 @@ namespace PdfLib.Parser
                 SetEntries(entries);
                 Trailer = trailer;
                 IsEncrypted = isEncrypted;
+                Decryptor = decryptor;
                 WasRepaired = false;
             }
         }
@@ -68,8 +76,31 @@ namespace PdfLib.Parser
         /// <summary>The cross-reference data is wrong, and objects were found by searching the file.</summary>
         public bool WasRepaired { get; private set; }
 
-        /// <summary>Opens a file that may be damaged.</summary>
-        public static DocumentReader Open(byte[] data) => new DocumentReader(data);
+        /// <summary>Decrypts the objects, or null if they are not encrypted or not to be decrypted.</summary>
+        public StandardDecryptor? Decryptor { get; private set; }
+
+        /// <summary>Opens a file that may be damaged or encrypted.</summary>
+        /// <param name="data">The file</param>
+        /// <param name="password">User or owner password. Without one the empty password is tried.</param>
+        public static DocumentReader Open(byte[] data, string? password = null) => new DocumentReader(data, password);
+
+        private void StartDecryption()
+        {
+            Decryptor = null;
+            _encryptionNumber = 0;
+            if (!IsEncrypted)
+                return;
+            var value = Trailer.Get("Encrypt");
+            var dictionary = GetDictionary(value) ?? throw new ParserException("The encryption dictionary is missing");
+            if (value is PdfReference reference)
+                _encryptionNumber = reference.ObjectNumber;
+            var id = (Resolve(GetItems(Trailer.Get("ID")).FirstOrDefault()) as PdfString)?.Bytes ?? new byte[0];
+            Decryptor = new StandardDecryptor(dictionary, id, _password, Resolve);
+
+            // What was read for this was not decrypted.
+            _objects.Clear();
+            _containers.Clear();
+        }
 
         private static bool IsDamage(System.Exception e) =>
             e is ParserException || e is OverflowException || e is InvalidDataException;
@@ -292,12 +323,14 @@ namespace PdfLib.Parser
         /// <summary>Makes new cross-reference data from the objects that are in the file.</summary>
         private void Rebuild(System.Exception cause)
         {
+            Decryptor = null;
             SetEntries(new Dictionary<int, XrefEntry>());
             var scan = ScanObjects();
             SetEntries(scan.Entries);
             Trailer = FindTrailer(scan.Trailers);
             IsEncrypted = Trailer.Has("Encrypt");
             WasRepaired = true;
+            StartDecryption();
             AddCompressedObjects(scan);
             _scanned = scan.Entries;
             SetEntries(scan.Entries);

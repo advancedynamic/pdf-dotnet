@@ -3,21 +3,22 @@ using System.Collections.Generic;
 using System.IO;
 using PdfLib.Document;
 using PdfLib.Parser.Objects;
+using PdfLib.Security;
 
 namespace PdfLib.Parser
 {
     /// <summary>
     /// Reads PDF files. Damaged files are repaired as far as possible; see <see cref="WasRepaired"/>.
-    /// Strings and streams of encrypted files are returned as they are in the file.
+    /// Encrypted files are decrypted with the user or the owner password.
     /// </summary>
     public sealed class PdfParser
     {
         private readonly Dictionary<int, PdfStream> _streams = new Dictionary<int, PdfStream>();
         private List<PageNode>? _pages;
 
-        private PdfParser(byte[] data)
+        private PdfParser(byte[] data, string? password)
         {
-            Reader = DocumentReader.Open(data);
+            Reader = DocumentReader.Open(data, password);
         }
 
         internal DocumentReader Reader { get; }
@@ -34,36 +35,42 @@ namespace PdfLib.Parser
         /// <summary>Gets whether the document is encrypted.</summary>
         public bool IsEncrypted => Reader.IsEncrypted;
 
+        /// <summary>Gets what users without the owner password may do.</summary>
+        public PdfPermissions Permissions => Reader.Decryptor?.Permissions ?? PdfPermissions.All;
+
+        /// <summary>Gets whether an encrypted document was opened with the owner password.</summary>
+        public bool IsOwner => Reader.Decryptor?.IsOwner ?? false;
+
         /// <summary>Gets whether the cross-reference data was wrong, so that objects had to be searched for.</summary>
         public bool WasRepaired => Reader.WasRepaired;
 
         /// <summary>Opens a file.</summary>
-        public static PdfParser FromFile(string path)
+        public static PdfParser FromFile(string path, string? password = null)
         {
             if (string.IsNullOrEmpty(path))
                 throw new ArgumentNullException(nameof(path));
 
-            return new PdfParser(File.ReadAllBytes(path));
+            return new PdfParser(File.ReadAllBytes(path), password);
         }
 
         /// <summary>Opens a document in memory. The array must not be changed afterwards.</summary>
-        public static PdfParser FromBytes(byte[] data)
+        public static PdfParser FromBytes(byte[] data, string? password = null)
         {
             if (data == null || data.Length == 0)
                 throw new ArgumentNullException(nameof(data));
 
-            return new PdfParser(data);
+            return new PdfParser(data, password);
         }
 
         /// <summary>Opens a document from a stream.</summary>
-        public static PdfParser FromStream(Stream stream)
+        public static PdfParser FromStream(Stream stream, string? password = null)
         {
             if (stream == null)
                 throw new ArgumentNullException(nameof(stream));
 
             using var copy = new MemoryStream();
             stream.CopyTo(copy);
-            return new PdfParser(copy.ToArray());
+            return new PdfParser(copy.ToArray(), password);
         }
 
         /// <summary>Gets the object behind a reference, or the null object if there is none.</summary>

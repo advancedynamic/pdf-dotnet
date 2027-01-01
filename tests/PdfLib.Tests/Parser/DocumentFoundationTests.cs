@@ -216,7 +216,8 @@ namespace PdfLib.Tests.Parser
         [Fact]
         public void EncryptedDocument_IsRefused()
         {
-            var pdf = Build(Objects(), "/Encrypt <</Filter /Standard /V 1>>");
+            // The empty user password opens it without being asked for.
+            var pdf = new Encryptor().LoadContent(Build(Objects())).SetPasswords("", "owner").Encrypt();
             PdfParser.FromBytes(pdf).IsEncrypted.Should().BeTrue();
             Action merge = () => new Merger().AddContent(pdf).Merge();
             merge.Should().Throw<SecurityException>();
