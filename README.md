@@ -278,6 +278,34 @@ Limits: revocation is not checked, and certificates of the operating system are 
 documents, and of files with damaged cross-reference data, are never valid. A form that was filled after signing
 counts as changed, even if a certification allows it. Signing needs an RSA key and does not add timestamps.
 
+### ML-DSA Signatures (Experimental)
+
+ML-DSA is meant to withstand quantum computers. The PDF standard does not define such signatures yet, common PDF viewers
+cannot validate them, and the format may change in any release. They are off until `MlDsa.Enable()` is called, which
+holds for the whole process.
+
+```csharp
+using PdfLib.Security;
+using PdfLib.Security.Experimental;
+
+MlDsa.Enable();
+var mlDsa = MlDsaCertificate.FromPemFiles("mldsa-cert.pem", "mldsa-key.pem"); // or FromPfxFile()
+
+// An ordinary signature, which viewers validate, with an ML-DSA countersignature.
+PdfSigner.FromPfxFile("certificate.pfx", "password").SetCounterSigner(mlDsa).Sign("contract.pdf", "signed.pdf");
+
+var results = new SignatureValidator("signed.pdf")
+    .AddTrustedRoot(rootCertificate)
+    .AddTrustedRoot(mlDsaRootCertificate)
+    .ValidateAll();
+var isProtected = results.Count > 0 && results.All(result => result.IsValid && result.PostQuantum?.IsProtected == true);
+```
+
+Both certificates need the same subject. Anybody can remove the countersignature and the ordinary signature stays valid,
+so check `IsProtected` if you depend on it. It is only true if the ML-DSA certificate leads to a trusted root through
+ML-DSA certificates alone. `new PdfSigner(mlDsa)` signs with ML-DSA only; viewers report such a signature as invalid or
+unknown. `MlDsa.GeneratePrivateKey()` makes a key for a certificate request. Timestamps with ML-DSA are not accepted.
+
 ### Read, Merge and Update
 
 ```csharp
