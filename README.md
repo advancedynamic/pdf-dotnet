@@ -64,6 +64,34 @@ using var file = File.Create("table.pdf");
 flow.Save(file);
 ```
 
+## HTML to PDF
+
+`PdfLib.Html` converts HTML with CSS, without a browser.
+
+```csharp
+using PdfLib.Html;
+using PdfLib.Page;
+
+var converter = new HtmlConverter()
+    .SetPageSize(PageSize.A4())
+    .SetMargins(50, 50, 50, 50)
+    .SetImageDirectory("/srv/app/images");      // local images are refused without this
+var pdf = converter.Convert("<h1>Invoice</h1><p>Hello <b>World</b></p>");
+pdf.Save("invoice.pdf");
+
+foreach (var warning in converter.Warnings)     // missing images and characters, CSS without effect
+    Console.WriteLine(warning);
+```
+
+It supports style sheets with selectors, `:nth-child`, `:not`, `::before` and `::after`, tables with spans and repeated
+headers, lists, `inline-block`, borders, round corners, opacity, `transform`, `@page`, and `position: fixed` with
+`counter(page)` for headers and footers. Floats, absolute positioning, flexbox and grid are laid out as normal blocks.
+
+The standard fonts only have Western European characters. Use `RegisterFont` with a TrueType font for others.
+
+Untrusted HTML can not read local files or reach the network. `AllowRemoteImages()` and `ConvertUrl()` only connect to
+public servers. Documents that are too large or nested too deeply throw a `ConversionException`.
+
 ## RDLC reports
 
 ```csharp

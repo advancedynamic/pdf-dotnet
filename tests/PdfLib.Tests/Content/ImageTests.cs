@@ -69,7 +69,7 @@ namespace PdfLib.Tests.Content
                 for (var i = 0; i < 300; i++)
                     deflate.Write(zeros);
             }
-            var length = BitConverter.GetBytes((int)pixels.Length).Reverse();
+            var length = BitConverter.GetBytes((int)pixels.Length).AsEnumerable().Reverse();
             var bomb = valid.Take(33).Concat(length).Concat(Encoding.ASCII.GetBytes("IDAT"))
                 .Concat(pixels.ToArray()).Concat(new byte[8]).Concat(Encoding.ASCII.GetBytes("IEND"))
                 .Concat(new byte[4]).ToArray();
