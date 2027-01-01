@@ -327,6 +327,21 @@ The columns of an article are read one after the other, and tables are recognize
 collections need a ToUnicode map or a Unicode encoding; otherwise a `ParserException` says so. Text in images is not
 recognized.
 
+### PDF to DOCX and XLSX
+
+```csharp
+using PdfLib.Conversion;
+
+new PdfToDocxConverter().ConvertFileToFile("report.pdf", "report.docx");
+
+var options = new PdfToXlsxOptions { SheetPerPage = true, Pages = new[] { 1, 2 } }; // Pages start at 1 here.
+new PdfToXlsxConverter(options).ConvertFileToFile("invoice.pdf", "invoice.xlsx");
+```
+
+Only text and tables are converted, not images and drawings. In DOCX files wrapped lines are joined to paragraphs, unless
+`PdfToDocxOptions.PreserveLayout` is set. In XLSX files plain numbers become numbers, and everything else stays text, so a
+document can not place formulas in the workbook. Both options have a `Password`.
+
 ### Change, Protect and Open Documents
 
 `Stamper`, `Cropper`, `Rotator`, `PlaceholderReplacer` and `Optimizer` keep everything else in a document, such as
