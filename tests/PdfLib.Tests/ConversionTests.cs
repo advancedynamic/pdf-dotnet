@@ -375,8 +375,8 @@ namespace PdfLib.Tests
             {
                 Title = "Converted Document",
                 Author = "PdfLib Test",
-                PreserveFontSizes = true,
-                DetectHeadings = true
+                FontName = "Times New Roman",
+                PreserveLayout = true
             };
 
             var converter = new PdfToDocxConverter(options);
@@ -471,8 +471,8 @@ namespace PdfLib.Tests
                 Title = "Converted Spreadsheet",
                 Author = "PdfLib Test",
                 SheetName = "Data",
-                RowThreshold = 10,
-                ColumnThreshold = 100
+                RowTolerance = 10,
+                ColumnTolerance = 100
             };
 
             var converter = new PdfToXlsxConverter(options);

@@ -44,7 +44,9 @@ namespace PdfLib.Extraction
         }
 
         /// <summary>Splits a line at its wide gaps.</summary>
-        private static List<List<PositionedText>> SplitCells(TextLine line, double? cellGap)
+        /// <param name="line">The line.</param>
+        /// <param name="cellGap">Distance in points that separates two cells. By default it is the font size.</param>
+        public static List<List<PositionedText>> SplitCells(TextLine line, double? cellGap)
         {
             var cells = new List<List<PositionedText>>();
             var end = double.NegativeInfinity;
