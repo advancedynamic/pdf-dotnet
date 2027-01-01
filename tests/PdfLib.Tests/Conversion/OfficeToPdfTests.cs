@@ -57,7 +57,7 @@ namespace PdfLib.Tests.Conversion
             string[] Select(int page) =>
                 DrawnText.ReadStrings(new DocxToPdfConverter(new DocxToPdfOptions { Pages = new[] { page } }).ConvertToDocument(file));
 
-            string.Join("|", all).Split("para").Should().HaveCount(121);
+            string.Join("|", all).Split(new[] { "para" }, StringSplitOptions.None).Should().HaveCount(121);
             Select(2).Should().Equal(all[1]);
             ((Func<string[]>)(() => Select(99))).Should().Throw<ArgumentException>();
         }
@@ -179,7 +179,7 @@ namespace PdfLib.Tests.Conversion
             var text = "This cell has more than thirty characters " + string.Concat(Enumerable.Repeat("word ", 60)) + "END";
             var strings = DrawnText.ReadStrings(Convert($"<row r=\"1\">{Cell("A1", text)}{Cell("B1", "1234567890123456789012")}</row>"))[0];
 
-            strings.Split("word").Should().HaveCount(61);
+            strings.Split(new[] { "word" }, StringSplitOptions.None).Should().HaveCount(61);
             strings.Should().Contain("END").And.Contain("1234567890123456789012");
         }
 
@@ -189,7 +189,7 @@ namespace PdfLib.Tests.Conversion
             var pdf = Convert($"<row>{string.Concat(Enumerable.Range(0, 40).Select(i => Cell("", $"value-{i}.")))}</row>");
 
             pdf.PageCount.Should().BeGreaterThan(1);
-            string.Join("|", DrawnText.ReadStrings(pdf)).Split("value-").Should().HaveCount(41);
+            string.Join("|", DrawnText.ReadStrings(pdf)).Split(new[] { "value-" }, StringSplitOptions.None).Should().HaveCount(41);
             DrawnText.Read(pdf).SelectMany(page => page).Should().OnlyContain(text => text.X < 792);
         }
 

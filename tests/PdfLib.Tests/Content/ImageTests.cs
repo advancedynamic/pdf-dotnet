@@ -62,12 +62,12 @@ namespace PdfLib.Tests.Content
         {
             var valid = TestCases.Bytes((string)BadPng.Single(parts => (string)parts[0] == "missing row")[1]);
             using var pixels = new MemoryStream();
-            pixels.Write(new byte[] { 0x78, 0x9C });
+            pixels.Write(new byte[] { 0x78, 0x9C }, 0, 2);
             using (var deflate = new DeflateStream(pixels, CompressionLevel.Optimal, true))
             {
                 var zeros = new byte[1 << 20];
                 for (var i = 0; i < 300; i++)
-                    deflate.Write(zeros);
+                    deflate.Write(zeros, 0, zeros.Length);
             }
             var length = BitConverter.GetBytes((int)pixels.Length).AsEnumerable().Reverse();
             var bomb = valid.Take(33).Concat(length).Concat(Encoding.ASCII.GetBytes("IDAT"))
@@ -115,10 +115,10 @@ namespace PdfLib.Tests.Content
 
         private static string Inflate(byte[] data)
         {
-            using var stream = new ZLibStream(new MemoryStream(data), CompressionMode.Decompress);
+            using var stream = new DeflateStream(new MemoryStream(data, 2, data.Length - 2), CompressionMode.Decompress);
             using var result = new MemoryStream();
             stream.CopyTo(result);
-            return Convert.ToHexString(result.ToArray()).ToLowerInvariant();
+            return TestCases.ToHex(result.ToArray());
         }
     }
 }

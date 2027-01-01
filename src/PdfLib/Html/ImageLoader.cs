@@ -199,7 +199,7 @@ namespace PdfLib.Html
         /// <summary>Finds a file by its path in one of the directories, or its absolute path.</summary>
         private string FindFile(string source)
         {
-            var file = System.Text.Encoding.UTF8.GetString(Unescape(source.Split('?')[0]));
+            var file = UseSystemSeparator(System.Text.Encoding.UTF8.GetString(Unescape(source.Split('?')[0])));
             if (file.IndexOf('\0') >= 0)
                 throw new ConversionException("only paths below an image directory are allowed");
 
@@ -207,7 +207,7 @@ namespace PdfLib.Html
             var allowed = new List<string>();
             foreach (var directory in _directories)
             {
-                var start = directory.TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
+                var start = UseSystemSeparator(directory).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
                 candidates.Add(start + file.TrimStart('/', '\\'));
                 if (file.StartsWith(start, PathComparison))
                     candidates.Insert(0, file);
@@ -245,6 +245,9 @@ namespace PdfLib.Html
 
             throw new ConversionException(isFound ? "only paths below an image directory are allowed" : "file not found");
         }
+
+        /// <summary>Windows accepts both separators, and HTML mostly has slashes.</summary>
+        private static string UseSystemSeparator(string path) => path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
 
         /// <summary>
         /// Gets a path without links. The result is null if it does not exist. Older frameworks can not read links, so the
