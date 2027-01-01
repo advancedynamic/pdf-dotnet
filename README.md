@@ -342,6 +342,33 @@ Only text and tables are converted, not images and drawings. In DOCX files wrapp
 `PdfToDocxOptions.PreserveLayout` is set. In XLSX files plain numbers become numbers, and everything else stays text, so a
 document can not place formulas in the workbook. Both options have a `Password`.
 
+### DOCX, XLSX and PPTX to PDF
+
+```csharp
+using PdfLib.Conversion;
+using PdfLib.Font;
+
+var converter = new DocxToPdfConverter(new DocxToPdfOptions { MarginLeft = 50, MarginRight = 50 });
+converter.RegisterFont("Calibri", FontFactory.FromFile("Carlito-Regular.ttf"), FontFactory.FromFile("Carlito-Bold.ttf"));
+converter.ConvertFileToFile("letter.docx", "letter.pdf");
+foreach (var warning in converter.Warnings)   // Missing characters and pictures that could not be read
+    Console.WriteLine(warning);
+
+new XlsxToPdfConverter(new XlsxToPdfOptions { Sheets = new[] { 1 } }).ConvertFileToFile("data.xlsx", "data.pdf");
+new PptxToPdfConverter(new PptxToPdfOptions { SlidesPerPage = 4 }).ConvertFileToFile("slides.pptx", "handout.pdf");
+```
+
+`ConvertToDocument` returns a `PdfDocument` that can be changed before it is saved. Without registered fonts all text uses
+Helvetica, Times or Courier, which only have the characters of Western European languages.
+
+- DOCX: text, styles, lists, tables, text boxes, JPEG and PNG pictures. Headers, footers, notes and charts are left out. The
+  page size and margins are those of the options.
+- XLSX: values, dates, times and percentages, but no other formatting. Wide sheets continue on further pages.
+- PPTX: text, tables, pictures and simple shapes, with the formats of layouts and masters. Rotation, effects, charts and
+  SmartArt are not supported.
+
+Files that exceed the `Limits` of the options (`OfficeLimits`) or have a DTD are refused.
+
 ### Change, Protect and Open Documents
 
 `Stamper`, `Cropper`, `Rotator`, `PlaceholderReplacer` and `Optimizer` keep everything else in a document, such as

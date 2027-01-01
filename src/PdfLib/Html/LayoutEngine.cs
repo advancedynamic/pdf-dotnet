@@ -649,7 +649,7 @@ namespace PdfLib.Html
         /// <summary>Places a list item. The marker is drawn next to the first line.</summary>
         private void LayoutListItem(HtmlElement element, ComputedStyle style, double x, double width, int number)
         {
-            var marker = ListMarker.Format(style.ListType ?? (element.Parent?.Tag == "ol" ? "decimal" : "disc"), number);
+            var marker = element.GetAttribute(HtmlElement.Marker) ?? ListMarker.Format(style.ListType ?? (element.Parent?.Tag == "ol" ? "decimal" : "disc"), number);
             var before = _markers.Count;
             if (marker.Length > 0)
                 _markers.Add((CreateRun(marker, style), x - 5));

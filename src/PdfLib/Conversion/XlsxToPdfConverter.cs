@@ -1,658 +1,300 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
-using System.IO.Compression;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Xml;
 using PdfLib.Document;
+using PdfLib.Exception;
+using PdfLib.Html;
 using PdfLib.Page;
 
 namespace PdfLib.Conversion
 {
     /// <summary>
-    /// Converts XLSX (Excel) documents to PDF.
-    /// Parses Open XML format and renders spreadsheet to PDF.
+    /// Converts XLSX files to PDF. Values are converted, not the formatting. Dates, times and percentages are recognized. Text
+    /// wraps in its column, and sheets that are too wide continue on further pages. Longer runs of empty rows and columns are
+    /// left out. Merged cells, charts and pictures are not supported. Files that exceed <see cref="OfficeLimits"/> or have a
+    /// DTD are refused.
     /// </summary>
-    public sealed class XlsxToPdfConverter
+    public sealed class XlsxToPdfConverter : OfficeConverter
     {
         private readonly XlsxToPdfOptions _options;
-        private PdfDocument _document = null!;
-        private Page.Page _currentPage = null!;
-        private double _currentY;
-        private double _pageWidth;
-        private double _pageHeight;
-        private double _marginLeft;
-        private double _marginRight;
-        private double _marginTop;
-        private double _marginBottom;
-        private readonly List<XlsxSheet> _sheets = new List<XlsxSheet>();
-        private readonly List<string> _sharedStrings = new List<string>();
 
-        // Open XML namespaces
-        private const string SpreadsheetNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-        private const string RelNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-        /// <summary>
-        /// Creates a new XLSX to PDF converter with default options.
-        /// </summary>
+        /// <summary>Creates a converter with the default options.</summary>
         public XlsxToPdfConverter() : this(new XlsxToPdfOptions())
         {
         }
 
-        /// <summary>
-        /// Creates a new XLSX to PDF converter with specified options.
-        /// </summary>
-        public XlsxToPdfConverter(XlsxToPdfOptions options)
+        /// <summary>Creates a converter.</summary>
+        public XlsxToPdfConverter(XlsxToPdfOptions options) : base("XLSX")
         {
-            _options = options ?? new XlsxToPdfOptions();
+            _options = options ?? throw new ArgumentNullException(nameof(options));
         }
 
-        /// <summary>
-        /// Convert XLSX bytes to PDF.
-        /// </summary>
-        public byte[] Convert(byte[] xlsxBytes)
+        private protected override OfficeLimits Limits => _options.Limits;
+
+        private protected override string PdfVersion => _options.PdfVersion;
+
+        private protected override PdfDocument Convert(OfficeFileReader file, List<string> warnings)
         {
-            if (xlsxBytes == null || xlsxBytes.Length == 0)
-            {
-                throw new ArgumentException("XLSX content cannot be empty", nameof(xlsxBytes));
-            }
+            var sheets = new XlsxReader(file, _options.Limits).Read(_options.Sheets);
+            if (sheets.Count == 0 && _options.Sheets != null)
+                throw new ArgumentException("The workbook has none of the selected sheets");
 
-            InitializeDocument();
+            var layout = new SheetLayout(_options, Fonts);
+            foreach (var sheet in sheets)
+                layout.Add(sheet);
+            AddMissing(warnings, layout.MissingCharacters);
 
-            using (var stream = new MemoryStream(xlsxBytes))
-            using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
-            {
-                ParseXlsx(archive);
-            }
-
-            RenderSheets();
-
-            return _document.Render();
+            return new LayoutRenderer(false, null).Render(layout.GetPages(), layout.PageSize);
         }
 
-        /// <summary>
-        /// Convert XLSX file to PDF.
-        /// </summary>
-        public byte[] ConvertFile(string xlsxPath)
+        /// <summary>Places the cells of sheets on pages.</summary>
+        private sealed class SheetLayout
         {
-            if (!File.Exists(xlsxPath))
+            private const int MaxEmptyRows = 20;
+            private const int MaxEmptyColumns = 3;
+            private const double MaxColumnWidth = 200;
+            private const double Padding = 3;
+
+            private static readonly Rgba Gray = new Rgba(0.5, 0.5, 0.5, 1);
+            private static readonly Rgba GridColor = new Rgba(0.78, 0.78, 0.78, 1);
+
+            private readonly XlsxToPdfOptions _options;
+            private readonly FontResolver _fonts;
+            private readonly LineBreaker _breaker = new LineBreaker();
+            private readonly List<LayoutPage> _pages = new List<LayoutPage>();
+            private readonly double _width;
+            private readonly double _lineHeight;
+            private readonly double _rowPadding;
+            private readonly double _headerWidth;
+
+            /// <summary>Height of the letters above the columns.</summary>
+            private readonly double _headerHeight;
+
+            /// <summary>Upper end of the free space on the page.</summary>
+            private double _y;
+
+            public SheetLayout(XlsxToPdfOptions options, FontResolver fonts)
             {
-                throw new FileNotFoundException("XLSX file not found", xlsxPath);
+                _options = options;
+                _fonts = fonts;
+                var size = options.PageSize ?? PageSize.A4();
+                PageSize = options.Landscape ? size.Landscape() : size;
+                _width = PageSize.Width - options.MarginLeft - options.MarginRight;
+                _lineHeight = options.DefaultFontSize * 1.3;
+                _rowPadding = options.DefaultFontSize * 0.4;
+                _headerWidth = options.ShowHeaders ? 30 : 0;
+                _headerHeight = options.ShowHeaders ? _lineHeight + _rowPadding : 0;
+                var height = PageSize.Height - options.MarginTop - options.MarginBottom;
+                if (!(_width - _headerWidth >= 40 && height >= 5 * (_lineHeight + _rowPadding) && options.DefaultFontSize > 0))
+                    throw new ArgumentException("The margins leave no space for content");
             }
 
-            var xlsxBytes = File.ReadAllBytes(xlsxPath);
-            return Convert(xlsxBytes);
-        }
+            public PageSize PageSize { get; }
 
-        /// <summary>
-        /// Convert XLSX bytes and save to file.
-        /// </summary>
-        public void ConvertToFile(byte[] xlsxBytes, string outputPath)
-        {
-            var pdfBytes = Convert(xlsxBytes);
-            File.WriteAllBytes(outputPath, pdfBytes);
-        }
+            public IReadOnlyList<int> MissingCharacters => _breaker.MissingCharacters;
 
-        /// <summary>
-        /// Convert XLSX file and save to PDF file.
-        /// </summary>
-        public void ConvertFileToFile(string xlsxPath, string outputPath)
-        {
-            var pdfBytes = ConvertFile(xlsxPath);
-            File.WriteAllBytes(outputPath, pdfBytes);
-        }
-
-        private void InitializeDocument()
-        {
-            _document = PdfDocument.Create()
-                .SetVersion(_options.PdfVersion);
-
-            var pageSize = _options.PageSize ?? PageSize.A4();
-            if (_options.Landscape)
+            public List<LayoutPage> GetPages()
             {
-                pageSize = pageSize.Landscape();
+                // All sheets can be empty.
+                if (_pages.Count == 0)
+                    AddPage();
+                return _pages;
             }
 
-            _pageWidth = pageSize.Width;
-            _pageHeight = pageSize.Height;
-            _marginLeft = _options.MarginLeft;
-            _marginRight = _options.MarginRight;
-            _marginTop = _options.MarginTop;
-            _marginBottom = _options.MarginBottom;
-        }
-
-        private void AddNewPage()
-        {
-            var pageSize = _options.PageSize ?? PageSize.A4();
-            if (_options.Landscape)
+            public void Add(XlsxReader.Sheet sheet)
             {
-                pageSize = pageSize.Landscape();
-            }
+                if (sheet.Rows.Count == 0)
+                    return;
 
-            _document.AddPage(pageSize);
-            _currentPage = _document.CurrentPage;
-            _currentY = _pageHeight - _marginTop;
-        }
-
-        private void ParseXlsx(ZipArchive archive)
-        {
-            _sheets.Clear();
-            _sharedStrings.Clear();
-
-            // Parse shared strings
-            var sharedStringsEntry = archive.GetEntry("xl/sharedStrings.xml");
-            if (sharedStringsEntry != null)
-            {
-                ParseSharedStrings(sharedStringsEntry);
-            }
-
-            // Parse workbook to get sheet info
-            var workbookEntry = archive.GetEntry("xl/workbook.xml");
-            if (workbookEntry == null)
-            {
-                throw new InvalidOperationException("Invalid XLSX: xl/workbook.xml not found");
-            }
-
-            var sheetNames = new List<string>();
-            using (var stream = workbookEntry.Open())
-            {
-                var doc = new XmlDocument();
-                doc.Load(stream);
-
-                var nsmgr = new XmlNamespaceManager(doc.NameTable);
-                nsmgr.AddNamespace("x", SpreadsheetNs);
-
-                var sheetNodes = doc.SelectNodes("//x:sheet", nsmgr);
-                if (sheetNodes != null)
+                var (widths, cells) = BreakCells(sheet);
+                var titleHeight = (_options.DefaultFontSize + 2) * 2;
+                var isFirst = true;
+                foreach (var columns in SplitColumns(widths))
                 {
-                    foreach (XmlNode node in sheetNodes)
+                    var needed = titleHeight + 4 * (_lineHeight + _rowPadding);
+                    if (_pages.Count == 0 || !isFirst || _options.SheetPerPage || _y - needed < _options.MarginBottom)
+                        AddPage();
+                    else
+                        _y -= _lineHeight;
+                    isFirst = false;
+
+                    var title = _breaker.Break(new List<TextRun> { CreateRun(sheet.Name, _options.DefaultFontSize + 2, Rgba.Black, true) }, _width);
+                    if (title.Count > 0)
+                        Draw(title[0], _options.MarginLeft, _y);
+                    _y -= titleHeight;
+                    DrawColumnNames(columns);
+                    foreach (var row in AddGaps(sheet.Rows.Keys))
+                        DrawRow(sheet, row, columns, cells.TryGetValue(row, out var lines) ? lines : null);
+                }
+            }
+
+            private void AddPage()
+            {
+                if (_pages.Count >= _options.Limits.MaxPages)
+                    throw new ConversionException("The document has more than " + _options.Limits.MaxPages + " pages");
+                _pages.Add(new LayoutPage(_pages.Count + 1));
+                _y = PageSize.Height - _options.MarginTop;
+            }
+
+            /// <summary>Draws a row. It stays on one page if it fits, otherwise its lines are spread.</summary>
+            private void DrawRow(
+                XlsxReader.Sheet sheet, int row, List<(int Column, double Width)> columns, Dictionary<int, List<TextLine>>? cells)
+            {
+                var total = cells == null ? 1 : Math.Max(1, cells.Values.Max(lines => lines.Count));
+                var fitsOnNext = total * _lineHeight + _rowPadding <=
+                    PageSize.Height - _options.MarginTop - _headerHeight - _options.MarginBottom;
+
+                for (int first = 0, count; first < total; first += count)
+                {
+                    count = GetFreeLines();
+                    if (count < 1 || (first == 0 && count < total && fitsOnNext))
                     {
-                        var name = node.Attributes?["name"]?.Value ?? "Sheet";
-                        sheetNames.Add(name);
+                        AddPage();
+                        DrawColumnNames(columns);
+                        count = GetFreeLines();
                     }
-                }
-            }
+                    count = Math.Max(1, Math.Min(count, total - first));
+                    var height = count * _lineHeight + _rowPadding;
 
-            // Parse each sheet
-            for (int i = 0; i < sheetNames.Count; i++)
-            {
-                var sheetEntry = archive.GetEntry($"xl/worksheets/sheet{i + 1}.xml");
-                if (sheetEntry != null)
-                {
-                    var sheet = ParseSheet(sheetEntry, sheetNames[i]);
-                    _sheets.Add(sheet);
-                }
-            }
-
-            // Extract document properties
-            var corePropsEntry = archive.GetEntry("docProps/core.xml");
-            if (corePropsEntry != null)
-            {
-                ParseCoreProperties(corePropsEntry);
-            }
-        }
-
-        private void ParseSharedStrings(ZipArchiveEntry entry)
-        {
-            using (var stream = entry.Open())
-            {
-                var doc = new XmlDocument();
-                doc.Load(stream);
-
-                var nsmgr = new XmlNamespaceManager(doc.NameTable);
-                nsmgr.AddNamespace("x", SpreadsheetNs);
-
-                var siNodes = doc.SelectNodes("//x:si", nsmgr);
-                if (siNodes != null)
-                {
-                    foreach (XmlNode siNode in siNodes)
+                    if (_options.ShowHeaders && first == 0)
                     {
-                        var textBuilder = new StringBuilder();
-                        var tNodes = siNode.SelectNodes(".//x:t", nsmgr);
-                        if (tNodes != null)
+                        var number = CreateRun(row.ToString(CultureInfo.InvariantCulture), _options.DefaultFontSize * 0.8, Gray);
+                        foreach (var line in _breaker.Break(new List<TextRun> { number }, 100))
+                            Draw(line, _options.MarginLeft, _y - _rowPadding / 2);
+                    }
+
+                    var x = _options.MarginLeft + _headerWidth;
+                    foreach (var (column, width) in columns)
+                    {
+                        if (_options.DrawGridLines)
+                            _pages[_pages.Count - 1].Elements.Add(LayoutElement.Outline(GridColor, 0.5, x, _y - height, width, height));
+                        if (cells != null && cells.TryGetValue(column, out var lines))
                         {
-                            foreach (XmlNode tNode in tNodes)
+                            var align = sheet.Rows[row][column].IsNumber ? "right" : "left";
+                            for (var i = first; i < Math.Min(first + count, lines.Count); i++)
                             {
-                                textBuilder.Append(tNode.InnerText);
+                                var offset = lines[i].GetOffset(width - 2 * Padding, align);
+                                Draw(lines[i], x + Padding + offset, _y - _rowPadding / 2 - (i - first) * _lineHeight);
                             }
                         }
-                        _sharedStrings.Add(textBuilder.ToString());
+                        x += width;
                     }
-                }
-            }
-        }
-
-        private XlsxSheet ParseSheet(ZipArchiveEntry entry, string sheetName)
-        {
-            var sheet = new XlsxSheet { Name = sheetName };
-
-            using (var stream = entry.Open())
-            {
-                var doc = new XmlDocument();
-                doc.Load(stream);
-
-                var nsmgr = new XmlNamespaceManager(doc.NameTable);
-                nsmgr.AddNamespace("x", SpreadsheetNs);
-
-                // Parse column widths
-                var colNodes = doc.SelectNodes("//x:col", nsmgr);
-                if (colNodes != null)
-                {
-                    foreach (XmlNode colNode in colNodes)
-                    {
-                        var minAttr = colNode.Attributes?["min"]?.Value;
-                        var maxAttr = colNode.Attributes?["max"]?.Value;
-                        var widthAttr = colNode.Attributes?["width"]?.Value;
-
-                        if (minAttr != null && maxAttr != null && widthAttr != null)
-                        {
-                            if (int.TryParse(minAttr, out int min) &&
-                                int.TryParse(maxAttr, out int max) &&
-                                double.TryParse(widthAttr, NumberStyles.Any, CultureInfo.InvariantCulture, out double width))
-                            {
-                                for (int col = min; col <= max; col++)
-                                {
-                                    sheet.ColumnWidths[col] = width;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Parse rows
-                var rowNodes = doc.SelectNodes("//x:row", nsmgr);
-                if (rowNodes != null)
-                {
-                    foreach (XmlNode rowNode in rowNodes)
-                    {
-                        var rowNumAttr = rowNode.Attributes?["r"]?.Value;
-                        if (!int.TryParse(rowNumAttr, out int rowNum)) continue;
-
-                        var row = new XlsxRow { RowNumber = rowNum };
-
-                        // Row height
-                        var htAttr = rowNode.Attributes?["ht"]?.Value;
-                        if (htAttr != null && double.TryParse(htAttr, NumberStyles.Any, CultureInfo.InvariantCulture, out double ht))
-                        {
-                            row.Height = ht;
-                        }
-
-                        // Parse cells
-                        var cellNodes = rowNode.SelectNodes("x:c", nsmgr);
-                        if (cellNodes != null)
-                        {
-                            foreach (XmlNode cellNode in cellNodes)
-                            {
-                                var cell = ParseCell(cellNode, nsmgr);
-                                if (cell != null)
-                                {
-                                    row.Cells.Add(cell);
-                                }
-                            }
-                        }
-
-                        if (row.Cells.Count > 0)
-                        {
-                            sheet.Rows.Add(row);
-                        }
-                    }
-                }
-
-                // Parse merge cells
-                var mergeCellNodes = doc.SelectNodes("//x:mergeCell", nsmgr);
-                if (mergeCellNodes != null)
-                {
-                    foreach (XmlNode mcNode in mergeCellNodes)
-                    {
-                        var refAttr = mcNode.Attributes?["ref"]?.Value;
-                        if (!string.IsNullOrEmpty(refAttr))
-                        {
-                            sheet.MergeCells.Add(refAttr);
-                        }
-                    }
+                    _y -= height;
                 }
             }
 
-            return sheet;
-        }
+            /// <summary>Gets the number of lines of a row that fit on the page.</summary>
+            private int GetFreeLines() => (int)Math.Floor((_y - _options.MarginBottom - _rowPadding + 0.001) / _lineHeight);
 
-        private XlsxCell? ParseCell(XmlNode cellNode, XmlNamespaceManager nsmgr)
-        {
-            var refAttr = cellNode.Attributes?["r"]?.Value;
-            if (string.IsNullOrEmpty(refAttr)) return null;
-
-            var cell = new XlsxCell
+            private void DrawColumnNames(List<(int Column, double Width)> columns)
             {
-                Reference = refAttr,
-                Column = ParseColumnFromReference(refAttr),
-                Row = ParseRowFromReference(refAttr)
+                if (!_options.ShowHeaders)
+                    return;
+
+                var x = _options.MarginLeft + _headerWidth;
+                foreach (var (column, width) in columns)
+                {
+                    var name = CreateRun(SheetWriter.GetColumnName(column), _options.DefaultFontSize * 0.8, Gray);
+                    foreach (var line in _breaker.Break(new List<TextRun> { name }, width))
+                        Draw(line, x + Padding, _y - (_lineHeight - line.Height));
+                    x += width;
+                }
+                _y -= _headerHeight;
+            }
+
+            /// <param name="line">The line.</param>
+            /// <param name="x">Left edge.</param>
+            /// <param name="top">Upper edge.</param>
+            private void Draw(TextLine line, double x, double top)
+            {
+                var elements = new List<LayoutElement>();
+                foreach (var segment in line.Segments)
+                    LayoutEngine.AddSegment(elements, segment, x, 0);
+                foreach (var element in elements)
+                    element.Y = top - line.Ascent - element.Y;
+                _pages[_pages.Count - 1].Elements.AddRange(elements);
+            }
+
+            private TextRun CreateRun(string text, double size, Rgba color, bool isBold = false) => new TextRun(
+                text, _fonts.Resolve(_options.DefaultFontFamily, isBold),
+                new ComputedStyle
+                {
+                    FontFamily = _options.DefaultFontFamily, FontSize = size, Bold = isBold, Color = color, LineHeight = 1.3,
+                })
+            {
+                Preserve = true
             };
 
-            // Cell type
-            var typeAttr = cellNode.Attributes?["t"]?.Value;
-
-            // Get value
-            var vNode = cellNode.SelectSingleNode("x:v", nsmgr);
-            if (vNode != null)
+            /// <summary>Gets the width of each column and the lines of each cell.</summary>
+            private (SortedDictionary<int, double> Widths, Dictionary<int, Dictionary<int, List<TextLine>>> Cells) BreakCells(
+                XlsxReader.Sheet sheet)
             {
-                var rawValue = vNode.InnerText;
-
-                if (typeAttr == "s")
-                {
-                    // Shared string reference
-                    if (int.TryParse(rawValue, out int ssIndex) && ssIndex < _sharedStrings.Count)
-                    {
-                        cell.Value = _sharedStrings[ssIndex];
-                    }
-                }
-                else if (typeAttr == "b")
-                {
-                    // Boolean
-                    cell.Value = rawValue == "1" ? "TRUE" : "FALSE";
-                }
-                else
-                {
-                    // Number or other
-                    cell.Value = rawValue;
-                }
-            }
-
-            // Inline string
-            var isNode = cellNode.SelectSingleNode("x:is/x:t", nsmgr);
-            if (isNode != null)
-            {
-                cell.Value = isNode.InnerText;
-            }
-
-            // Formula
-            var fNode = cellNode.SelectSingleNode("x:f", nsmgr);
-            if (fNode != null)
-            {
-                cell.Formula = fNode.InnerText;
-            }
-
-            // Style (for header detection)
-            var styleAttr = cellNode.Attributes?["s"]?.Value;
-            if (styleAttr != null && int.TryParse(styleAttr, out int styleIndex))
-            {
-                cell.StyleIndex = styleIndex;
-            }
-
-            return cell;
-        }
-
-        private int ParseColumnFromReference(string reference)
-        {
-            var col = 0;
-            foreach (var c in reference)
-            {
-                if (char.IsLetter(c))
-                {
-                    col = col * 26 + (char.ToUpper(c) - 'A' + 1);
-                }
-                else
-                {
-                    break;
-                }
-            }
-            return col;
-        }
-
-        private int ParseRowFromReference(string reference)
-        {
-            var match = Regex.Match(reference, @"\d+");
-            if (match.Success && int.TryParse(match.Value, out int row))
-            {
-                return row;
-            }
-            return 1;
-        }
-
-        private void ParseCoreProperties(ZipArchiveEntry entry)
-        {
-            try
-            {
-                using (var stream = entry.Open())
-                {
-                    var doc = new XmlDocument();
-                    doc.Load(stream);
-
-                    var nsmgr = new XmlNamespaceManager(doc.NameTable);
-                    nsmgr.AddNamespace("dc", "http://purl.org/dc/elements/1.1/");
-                    nsmgr.AddNamespace("cp", "http://schemas.openxmlformats.org/package/2006/metadata/core-properties");
-
-                    var titleNode = doc.SelectSingleNode("//dc:title", nsmgr);
-                    if (titleNode != null && !string.IsNullOrEmpty(titleNode.InnerText))
-                    {
-                        _document.SetTitle(titleNode.InnerText);
-                    }
-
-                    var authorNode = doc.SelectSingleNode("//dc:creator", nsmgr);
-                    if (authorNode != null && !string.IsNullOrEmpty(authorNode.InnerText))
-                    {
-                        _document.SetAuthor(authorNode.InnerText);
-                    }
-                }
-            }
-            catch
-            {
-                // Ignore errors in metadata parsing
-            }
-        }
-
-        private void RenderSheets()
-        {
-            var contentWidth = _pageWidth - _marginLeft - _marginRight;
-            var fontSize = _options.DefaultFontSize;
-            var lineHeight = fontSize * 1.5;
-            var cellPadding = 3.0;
-
-            foreach (var sheet in _sheets)
-            {
-                AddNewPage();
-
-                // Sheet title
-                var titleOptions = new TextOptions
-                {
-                    FontName = "Helvetica-Bold",
-                    FontSize = 14
-                };
-                _currentPage.AddText($"Sheet: {sheet.Name}", _marginLeft, _currentY, titleOptions);
-                _currentY -= 25;
-
-                if (sheet.Rows.Count == 0) continue;
-
-                // Calculate column widths for rendering
-                var maxCol = sheet.Rows.SelectMany(r => r.Cells).Max(c => c.Column);
-                var colWidths = CalculateColumnWidths(sheet, maxCol, contentWidth);
-
-                // Render rows
-                var isFirstRow = true;
+                var widths = new SortedDictionary<int, double>();
+                var available = _width - _headerWidth;
+                var runs = new List<(int Row, int Column, List<TextRun> Runs)>();
                 foreach (var row in sheet.Rows)
                 {
-                    EnsureSpace(lineHeight + cellPadding * 2);
-
-                    var x = _marginLeft;
-                    var rowY = _currentY;
-
-                    // Determine if this is a header row (first row or has bold styling)
-                    var isHeader = isFirstRow || (row.Cells.Any(c => c.StyleIndex > 0));
-
-                    foreach (var cell in row.Cells)
+                    foreach (var cell in row.Value)
                     {
-                        var colIndex = cell.Column;
-                        if (colIndex <= 0 || colIndex > colWidths.Length) continue;
-
-                        // Calculate x position
-                        x = _marginLeft;
-                        for (int i = 1; i < colIndex; i++)
-                        {
-                            x += colWidths[i - 1];
-                        }
-
-                        var colWidth = colWidths[colIndex - 1];
-                        var cellValue = cell.Value ?? "";
-
-                        // Truncate if too long
-                        var maxChars = (int)(colWidth / (fontSize * 0.5));
-                        if (cellValue.Length > maxChars && maxChars > 3)
-                        {
-                            cellValue = cellValue.Substring(0, maxChars - 3) + "...";
-                        }
-
-                        var options = new TextOptions
-                        {
-                            FontName = isHeader ? "Helvetica-Bold" : "Helvetica",
-                            FontSize = fontSize
-                        };
-
-                        _currentPage.AddText(cellValue, x + cellPadding, rowY, options);
+                        var run = new List<TextRun> { CreateRun(cell.Value.Text, _options.DefaultFontSize, Rgba.Black) };
+                        runs.Add((row.Key, cell.Key, run));
+                        // Numbers are not broken.
+                        var limit = cell.Value.IsNumber ? available : Math.Min(MaxColumnWidth, available);
+                        var width = Math.Min(_breaker.Measure(run).Maximum + 2 * Padding + 0.01, limit);
+                        widths[cell.Key] = Math.Max(widths.TryGetValue(cell.Key, out var other) ? other : 24, width);
                     }
+                }
 
-                    _currentY -= lineHeight;
+                var cells = new Dictionary<int, Dictionary<int, List<TextLine>>>();
+                foreach (var (row, column, run) in runs)
+                {
+                    if (!cells.TryGetValue(row, out var lines))
+                        cells[row] = lines = new Dictionary<int, List<TextLine>>();
+                    lines[column] = _breaker.Break(run, widths[column] - 2 * Padding);
+                }
 
-                    // Draw line after header
-                    if (isFirstRow && _options.DrawGridLines)
+                var previous = 0;
+                foreach (var column in widths.Keys.ToList())
+                {
+                    for (var empty = previous + 1; column - previous - 1 <= MaxEmptyColumns && empty < column; empty++)
+                        widths[empty] = Math.Min(50, available);
+                    previous = column;
+                }
+
+                return (widths, cells);
+            }
+
+            /// <summary>Splits columns into groups that fit on a page.</summary>
+            private List<List<(int Column, double Width)>> SplitColumns(SortedDictionary<int, double> widths)
+            {
+                var groups = new List<List<(int, double)>>();
+                var used = 0.0;
+                foreach (var column in widths)
+                {
+                    if (groups.Count == 0 || used + column.Value > _width - _headerWidth)
                     {
-                        DrawHorizontalLine(_marginLeft, _marginLeft + contentWidth, _currentY + 5);
-                        _currentY -= 3;
+                        groups.Add(new List<(int, double)>());
+                        used = 0;
                     }
-
-                    isFirstRow = false;
+                    groups[groups.Count - 1].Add((column.Key, column.Value));
+                    used += column.Value;
                 }
-
-                // Draw grid lines if enabled
-                if (_options.DrawGridLines && sheet.Rows.Count > 1)
-                {
-                    DrawHorizontalLine(_marginLeft, _marginLeft + contentWidth, _currentY + 5);
-                }
+                return groups;
             }
-        }
 
-        private double[] CalculateColumnWidths(XlsxSheet sheet, int maxCol, double contentWidth)
-        {
-            var colWidths = new double[maxCol];
-            var defaultWidth = contentWidth / maxCol;
-
-            for (int i = 0; i < maxCol; i++)
+            /// <summary>Gets the numbers of the rows to draw, with short gaps.</summary>
+            private static IEnumerable<int> AddGaps(IEnumerable<int> rows)
             {
-                var col = i + 1;
-                if (sheet.ColumnWidths.TryGetValue(col, out var width))
+                var previous = 0;
+                foreach (var row in rows)
                 {
-                    // Excel width is in characters, convert to points (rough estimate)
-                    colWidths[i] = Math.Min(width * 7, contentWidth / 2);
-                }
-                else
-                {
-                    colWidths[i] = defaultWidth;
+                    for (var empty = previous + 1; row - previous - 1 <= MaxEmptyRows && empty < row; empty++)
+                        yield return empty;
+                    yield return row;
+                    previous = row;
                 }
             }
-
-            // Normalize to fit content width
-            var totalWidth = colWidths.Sum();
-            if (totalWidth > 0)
-            {
-                var scale = contentWidth / totalWidth;
-                for (int i = 0; i < colWidths.Length; i++)
-                {
-                    colWidths[i] *= scale;
-                }
-            }
-
-            return colWidths;
         }
-
-        private void DrawHorizontalLine(double x1, double x2, double y)
-        {
-            var content = $"q 0.5 w {x1:F2} {y:F2} m {x2:F2} {y:F2} l S Q";
-            _currentPage.AddContent(content);
-        }
-
-        private void EnsureSpace(double needed)
-        {
-            if (_currentY - needed < _marginBottom)
-            {
-                AddNewPage();
-            }
-        }
-    }
-
-    /// <summary>
-    /// Options for XLSX to PDF conversion.
-    /// </summary>
-    public sealed class XlsxToPdfOptions
-    {
-        /// <summary>
-        /// Page size for the output PDF.
-        /// </summary>
-        public PageSize? PageSize { get; set; }
-
-        /// <summary>
-        /// Whether to use landscape orientation (recommended for spreadsheets).
-        /// </summary>
-        public bool Landscape { get; set; } = true;
-
-        /// <summary>
-        /// Left margin in points.
-        /// </summary>
-        public double MarginLeft { get; set; } = 50;
-
-        /// <summary>
-        /// Right margin in points.
-        /// </summary>
-        public double MarginRight { get; set; } = 50;
-
-        /// <summary>
-        /// Top margin in points.
-        /// </summary>
-        public double MarginTop { get; set; } = 50;
-
-        /// <summary>
-        /// Bottom margin in points.
-        /// </summary>
-        public double MarginBottom { get; set; } = 50;
-
-        /// <summary>
-        /// Default font size in points.
-        /// </summary>
-        public double DefaultFontSize { get; set; } = 9;
-
-        /// <summary>
-        /// PDF version to generate.
-        /// </summary>
-        public string PdfVersion { get; set; } = "1.4";
-
-        /// <summary>
-        /// Whether to draw grid lines in the table.
-        /// </summary>
-        public bool DrawGridLines { get; set; } = true;
-    }
-
-    internal sealed class XlsxSheet
-    {
-        public string Name { get; set; } = "";
-        public List<XlsxRow> Rows { get; } = new List<XlsxRow>();
-        public Dictionary<int, double> ColumnWidths { get; } = new Dictionary<int, double>();
-        public List<string> MergeCells { get; } = new List<string>();
-    }
-
-    internal sealed class XlsxRow
-    {
-        public int RowNumber { get; set; }
-        public double Height { get; set; } = 15;
-        public List<XlsxCell> Cells { get; } = new List<XlsxCell>();
-    }
-
-    internal sealed class XlsxCell
-    {
-        public string Reference { get; set; } = "";
-        public int Column { get; set; }
-        public int Row { get; set; }
-        public string? Value { get; set; }
-        public string? Formula { get; set; }
-        public int StyleIndex { get; set; }
     }
 }

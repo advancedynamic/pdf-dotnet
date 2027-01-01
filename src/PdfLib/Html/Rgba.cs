@@ -58,7 +58,7 @@ namespace PdfLib.Html
             ["white"] = 0xFFFFFF, ["whitesmoke"] = 0xF5F5F5, ["yellow"] = 0xFFFF00, ["yellowgreen"] = 0x9ACD32,
         };
 
-        private Rgba(double red, double green, double blue, double alpha)
+        public Rgba(double red, double green, double blue, double alpha)
         {
             Red = red;
             Green = green;

@@ -1,799 +1,263 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
-using System.IO.Compression;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Xml;
+using PdfLib.Color;
+using PdfLib.Content;
+using PdfLib.Content.Text;
 using PdfLib.Document;
+using PdfLib.Exception;
+using PdfLib.Html;
 using PdfLib.Page;
 
 namespace PdfLib.Conversion
 {
     /// <summary>
-    /// Converts PPTX (PowerPoint) documents to PDF.
-    /// Parses Open XML format and renders slides to PDF.
+    /// Converts PPTX files to PDF. Each slide is fitted into the page. Text, tables, JPEG and PNG pictures and the colors of
+    /// simple shapes are converted. Rotation, effects, charts, SmartArt and the outline of other than rectangular and elliptic
+    /// shapes are not. Files that exceed <see cref="OfficeLimits"/> or have a DTD are refused.
     /// </summary>
-    public sealed class PptxToPdfConverter
+    public sealed class PptxToPdfConverter : OfficeConverter
     {
+        /// <summary>Largest side of a page in PDF.</summary>
+        private const double MaxPageSize = 14400;
+
+        /// <summary>Space between slides on the same page.</summary>
+        private const double Gap = 18;
+
+        private static readonly RgbColor FrameColor = new RgbColor(0.78, 0.78, 0.78);
+
         private readonly PptxToPdfOptions _options;
-        private PdfDocument _document = null!;
-        private Page.Page _currentPage = null!;
-        private double _pageWidth;
-        private double _pageHeight;
-        private readonly List<PptxSlide> _slides = new List<PptxSlide>();
 
-        // Open XML namespaces
-        private const string PresentationNs = "http://schemas.openxmlformats.org/presentationml/2006/main";
-        private const string DrawingNs = "http://schemas.openxmlformats.org/drawingml/2006/main";
-        private const string RelNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-        // EMU to points conversion (914400 EMUs per inch, 72 points per inch)
-        private const double EmuToPoints = 72.0 / 914400.0;
-
-        /// <summary>
-        /// Creates a new PPTX to PDF converter with default options.
-        /// </summary>
+        /// <summary>Creates a converter with the default options.</summary>
         public PptxToPdfConverter() : this(new PptxToPdfOptions())
         {
         }
 
-        /// <summary>
-        /// Creates a new PPTX to PDF converter with specified options.
-        /// </summary>
-        public PptxToPdfConverter(PptxToPdfOptions options)
+        /// <summary>Creates a converter.</summary>
+        public PptxToPdfConverter(PptxToPdfOptions options) : base("PPTX")
         {
-            _options = options ?? new PptxToPdfOptions();
+            _options = options ?? throw new ArgumentNullException(nameof(options));
         }
 
-        /// <summary>
-        /// Convert PPTX bytes to PDF.
-        /// </summary>
-        public byte[] Convert(byte[] pptxBytes)
+        private protected override OfficeLimits Limits => _options.Limits;
+
+        private protected override string PdfVersion => _options.PdfVersion;
+
+        private protected override PdfDocument Convert(OfficeFileReader file, List<string> warnings)
         {
-            if (pptxBytes == null || pptxBytes.Length == 0)
+            var reader = new PptxReader(file, _options, Fonts);
+            var (slideWidth, slideHeight) = reader.SlideSize;
+            var isWholePage = _options.UseSlideSize && _options.SlidesPerPage == 1;
+            PageSize size;
+            double left = 0, top = 0, right = 0, bottom = 0;
+            if (isWholePage)
             {
-                throw new ArgumentException("PPTX content cannot be empty", nameof(pptxBytes));
-            }
-
-            using (var stream = new MemoryStream(pptxBytes))
-            using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
-            {
-                ParsePptx(archive);
-            }
-
-            InitializeDocument();
-            RenderSlides();
-
-            return _document.Render();
-        }
-
-        /// <summary>
-        /// Convert PPTX file to PDF.
-        /// </summary>
-        public byte[] ConvertFile(string pptxPath)
-        {
-            if (!File.Exists(pptxPath))
-            {
-                throw new FileNotFoundException("PPTX file not found", pptxPath);
-            }
-
-            var pptxBytes = File.ReadAllBytes(pptxPath);
-            return Convert(pptxBytes);
-        }
-
-        /// <summary>
-        /// Convert PPTX bytes and save to file.
-        /// </summary>
-        public void ConvertToFile(byte[] pptxBytes, string outputPath)
-        {
-            var pdfBytes = Convert(pptxBytes);
-            File.WriteAllBytes(outputPath, pdfBytes);
-        }
-
-        /// <summary>
-        /// Convert PPTX file and save to PDF file.
-        /// </summary>
-        public void ConvertFileToFile(string pptxPath, string outputPath)
-        {
-            var pdfBytes = ConvertFile(pptxPath);
-            File.WriteAllBytes(outputPath, pdfBytes);
-        }
-
-        private void ParsePptx(ZipArchive archive)
-        {
-            _slides.Clear();
-
-            // Get slide size from presentation.xml
-            var presentationEntry = archive.GetEntry("ppt/presentation.xml");
-            if (presentationEntry == null)
-            {
-                throw new InvalidOperationException("Invalid PPTX: ppt/presentation.xml not found");
-            }
-
-            double slideWidth = 720; // Default 10 inches
-            double slideHeight = 540; // Default 7.5 inches
-
-            using (var stream = presentationEntry.Open())
-            {
-                var doc = new XmlDocument();
-                doc.Load(stream);
-
-                var nsmgr = new XmlNamespaceManager(doc.NameTable);
-                nsmgr.AddNamespace("p", PresentationNs);
-                nsmgr.AddNamespace("a", DrawingNs);
-
-                var sldSzNode = doc.SelectSingleNode("//p:sldSz", nsmgr);
-                if (sldSzNode != null)
-                {
-                    var cxAttr = sldSzNode.Attributes?["cx"]?.Value;
-                    var cyAttr = sldSzNode.Attributes?["cy"]?.Value;
-
-                    if (cxAttr != null && long.TryParse(cxAttr, out long cx))
-                    {
-                        slideWidth = cx * EmuToPoints;
-                    }
-                    if (cyAttr != null && long.TryParse(cyAttr, out long cy))
-                    {
-                        slideHeight = cy * EmuToPoints;
-                    }
-                }
-
-                // Get slide order from sldIdLst
-                var slideIdNodes = doc.SelectNodes("//p:sldIdLst/p:sldId", nsmgr);
-                if (slideIdNodes != null)
-                {
-                    foreach (XmlNode node in slideIdNodes)
-                    {
-                        var rIdAttr = node.Attributes?["r:id"]?.Value;
-                        if (rIdAttr != null)
-                        {
-                            // We'll use the order from the presentation
-                        }
-                    }
-                }
-            }
-
-            _pageWidth = slideWidth;
-            _pageHeight = slideHeight;
-
-            // Find all slide files
-            var slideEntries = archive.Entries
-                .Where(e => Regex.IsMatch(e.FullName, @"ppt/slides/slide\d+\.xml"))
-                .OrderBy(e =>
-                {
-                    var match = Regex.Match(e.FullName, @"slide(\d+)\.xml");
-                    return match.Success ? int.Parse(match.Groups[1].Value) : 0;
-                })
-                .ToList();
-
-            foreach (var slideEntry in slideEntries)
-            {
-                var slide = ParseSlide(slideEntry);
-                _slides.Add(slide);
-            }
-
-            // Extract document properties
-            var corePropsEntry = archive.GetEntry("docProps/core.xml");
-            if (corePropsEntry != null)
-            {
-                ParseCoreProperties(corePropsEntry);
-            }
-        }
-
-        private PptxSlide ParseSlide(ZipArchiveEntry entry)
-        {
-            var slide = new PptxSlide();
-
-            using (var stream = entry.Open())
-            {
-                var doc = new XmlDocument();
-                doc.Load(stream);
-
-                var nsmgr = new XmlNamespaceManager(doc.NameTable);
-                nsmgr.AddNamespace("p", PresentationNs);
-                nsmgr.AddNamespace("a", DrawingNs);
-                nsmgr.AddNamespace("r", RelNs);
-
-                // Parse shapes in the slide tree
-                var spTreeNode = doc.SelectSingleNode("//p:spTree", nsmgr);
-                if (spTreeNode != null)
-                {
-                    ParseShapeTree(spTreeNode, nsmgr, slide);
-                }
-            }
-
-            return slide;
-        }
-
-        private void ParseShapeTree(XmlNode spTreeNode, XmlNamespaceManager nsmgr, PptxSlide slide)
-        {
-            // Parse shapes (sp)
-            var shapeNodes = spTreeNode.SelectNodes("p:sp", nsmgr);
-            if (shapeNodes != null)
-            {
-                foreach (XmlNode shapeNode in shapeNodes)
-                {
-                    var element = ParseShape(shapeNode, nsmgr);
-                    if (element != null)
-                    {
-                        slide.Elements.Add(element);
-                    }
-                }
-            }
-
-            // Parse pictures (pic) - just extract alt text or note there's an image
-            var picNodes = spTreeNode.SelectNodes("p:pic", nsmgr);
-            if (picNodes != null)
-            {
-                foreach (XmlNode picNode in picNodes)
-                {
-                    var element = ParsePicture(picNode, nsmgr);
-                    if (element != null)
-                    {
-                        slide.Elements.Add(element);
-                    }
-                }
-            }
-
-            // Parse grouped shapes
-            var grpSpNodes = spTreeNode.SelectNodes("p:grpSp", nsmgr);
-            if (grpSpNodes != null)
-            {
-                foreach (XmlNode grpSpNode in grpSpNodes)
-                {
-                    ParseShapeTree(grpSpNode, nsmgr, slide);
-                }
-            }
-        }
-
-        private PptxElement? ParseShape(XmlNode shapeNode, XmlNamespaceManager nsmgr)
-        {
-            var element = new PptxElement { Type = PptxElementType.TextBox };
-
-            // Get position and size
-            var xfrmNode = shapeNode.SelectSingleNode(".//p:xfrm | .//a:xfrm", nsmgr);
-            if (xfrmNode != null)
-            {
-                ParseTransform(xfrmNode, nsmgr, element);
-            }
-
-            // Get placeholder type (for title, subtitle, etc.)
-            var phNode = shapeNode.SelectSingleNode(".//p:ph", nsmgr);
-            if (phNode != null)
-            {
-                var typeAttr = phNode.Attributes?["type"]?.Value;
-                element.PlaceholderType = typeAttr;
-
-                if (typeAttr == "title" || typeAttr == "ctrTitle")
-                {
-                    element.Type = PptxElementType.Title;
-                }
-                else if (typeAttr == "subTitle")
-                {
-                    element.Type = PptxElementType.Subtitle;
-                }
-                else if (typeAttr == "body")
-                {
-                    element.Type = PptxElementType.Body;
-                }
-            }
-
-            // Parse text content
-            var txBodyNode = shapeNode.SelectSingleNode("p:txBody", nsmgr);
-            if (txBodyNode != null)
-            {
-                ParseTextBody(txBodyNode, nsmgr, element);
-            }
-
-            if (element.TextRuns.Count > 0)
-            {
-                return element;
-            }
-
-            return null;
-        }
-
-        private PptxElement? ParsePicture(XmlNode picNode, XmlNamespaceManager nsmgr)
-        {
-            var element = new PptxElement { Type = PptxElementType.Image };
-
-            // Get position and size
-            var xfrmNode = picNode.SelectSingleNode(".//p:xfrm | .//a:xfrm", nsmgr);
-            if (xfrmNode != null)
-            {
-                ParseTransform(xfrmNode, nsmgr, element);
-            }
-
-            // We'll just add a placeholder for images
-            var textRun = new PptxTextRun { Text = "[Image]", FontSize = 10 };
-            element.TextRuns.Add(textRun);
-
-            return element;
-        }
-
-        private void ParseTransform(XmlNode xfrmNode, XmlNamespaceManager nsmgr, PptxElement element)
-        {
-            var offNode = xfrmNode.SelectSingleNode("a:off", nsmgr);
-            if (offNode != null)
-            {
-                var xAttr = offNode.Attributes?["x"]?.Value;
-                var yAttr = offNode.Attributes?["y"]?.Value;
-
-                if (xAttr != null && long.TryParse(xAttr, out long x))
-                {
-                    element.X = x * EmuToPoints;
-                }
-                if (yAttr != null && long.TryParse(yAttr, out long y))
-                {
-                    element.Y = y * EmuToPoints;
-                }
-            }
-
-            var extNode = xfrmNode.SelectSingleNode("a:ext", nsmgr);
-            if (extNode != null)
-            {
-                var cxAttr = extNode.Attributes?["cx"]?.Value;
-                var cyAttr = extNode.Attributes?["cy"]?.Value;
-
-                if (cxAttr != null && long.TryParse(cxAttr, out long cx))
-                {
-                    element.Width = cx * EmuToPoints;
-                }
-                if (cyAttr != null && long.TryParse(cyAttr, out long cy))
-                {
-                    element.Height = cy * EmuToPoints;
-                }
-            }
-        }
-
-        private void ParseTextBody(XmlNode txBodyNode, XmlNamespaceManager nsmgr, PptxElement element)
-        {
-            var paragraphNodes = txBodyNode.SelectNodes("a:p", nsmgr);
-            if (paragraphNodes == null) return;
-
-            foreach (XmlNode pNode in paragraphNodes)
-            {
-                // Get paragraph properties
-                var pPrNode = pNode.SelectSingleNode("a:pPr", nsmgr);
-                string? alignment = null;
-                int bulletLevel = -1;
-
-                if (pPrNode != null)
-                {
-                    var algnAttr = pPrNode.Attributes?["algn"]?.Value;
-                    alignment = algnAttr;
-
-                    var lvlAttr = pPrNode.Attributes?["lvl"]?.Value;
-                    if (lvlAttr != null && int.TryParse(lvlAttr, out int lvl))
-                    {
-                        bulletLevel = lvl;
-                    }
-
-                    // Check for bullets
-                    var buCharNode = pPrNode.SelectSingleNode("a:buChar", nsmgr);
-                    var buAutoNumNode = pPrNode.SelectSingleNode("a:buAutoNum", nsmgr);
-                    if (buCharNode != null || buAutoNumNode != null)
-                    {
-                        if (bulletLevel < 0) bulletLevel = 0;
-                    }
-                }
-
-                // Parse runs
-                var runNodes = pNode.SelectNodes("a:r", nsmgr);
-                if (runNodes != null && runNodes.Count > 0)
-                {
-                    var paragraphText = new StringBuilder();
-                    double fontSize = 18;
-                    bool bold = false;
-                    bool italic = false;
-                    (double r, double g, double b)? color = null;
-
-                    foreach (XmlNode rNode in runNodes)
-                    {
-                        // Run properties
-                        var rPrNode = rNode.SelectSingleNode("a:rPr", nsmgr);
-                        if (rPrNode != null)
-                        {
-                            var szAttr = rPrNode.Attributes?["sz"]?.Value;
-                            if (szAttr != null && int.TryParse(szAttr, out int sz))
-                            {
-                                fontSize = sz / 100.0; // Convert from hundredths of a point
-                            }
-
-                            var bAttr = rPrNode.Attributes?["b"]?.Value;
-                            bold = bAttr == "1";
-
-                            var iAttr = rPrNode.Attributes?["i"]?.Value;
-                            italic = iAttr == "1";
-
-                            // Solid fill color
-                            var srgbClrNode = rPrNode.SelectSingleNode(".//a:srgbClr", nsmgr);
-                            if (srgbClrNode != null)
-                            {
-                                var valAttr = srgbClrNode.Attributes?["val"]?.Value;
-                                if (valAttr != null)
-                                {
-                                    color = ParseColor(valAttr);
-                                }
-                            }
-                        }
-
-                        // Text content
-                        var tNode = rNode.SelectSingleNode("a:t", nsmgr);
-                        if (tNode != null)
-                        {
-                            paragraphText.Append(tNode.InnerText);
-                        }
-                    }
-
-                    if (paragraphText.Length > 0)
-                    {
-                        var textRun = new PptxTextRun
-                        {
-                            Text = paragraphText.ToString(),
-                            FontSize = fontSize,
-                            Bold = bold,
-                            Italic = italic,
-                            Color = color,
-                            Alignment = alignment,
-                            BulletLevel = bulletLevel
-                        };
-                        element.TextRuns.Add(textRun);
-                    }
-                }
-                else
-                {
-                    // Empty paragraph (line break)
-                    element.TextRuns.Add(new PptxTextRun { Text = "", FontSize = 12 });
-                }
-            }
-        }
-
-        private (double r, double g, double b)? ParseColor(string colorValue)
-        {
-            if (string.IsNullOrEmpty(colorValue)) return null;
-
-            try
-            {
-                if (colorValue.Length == 6)
-                {
-                    var r = int.Parse(colorValue.Substring(0, 2), NumberStyles.HexNumber) / 255.0;
-                    var g = int.Parse(colorValue.Substring(2, 2), NumberStyles.HexNumber) / 255.0;
-                    var b = int.Parse(colorValue.Substring(4, 2), NumberStyles.HexNumber) / 255.0;
-                    return (r, g, b);
-                }
-            }
-            catch
-            {
-                // Ignore parse errors
-            }
-
-            return null;
-        }
-
-        private void ParseCoreProperties(ZipArchiveEntry entry)
-        {
-            // Will be called after _document is initialized
-        }
-
-        private void InitializeDocument()
-        {
-            _document = PdfDocument.Create()
-                .SetVersion(_options.PdfVersion);
-
-            // Use slide dimensions if not overridden
-            if (_options.UseSlideSize)
-            {
-                // Create custom page size from slide dimensions
-            }
-        }
-
-        private void RenderSlides()
-        {
-            var slideNum = 0;
-            foreach (var slide in _slides)
-            {
-                slideNum++;
-                AddSlidePage();
-                RenderSlide(slide, slideNum);
-            }
-        }
-
-        private void AddSlidePage()
-        {
-            PageSize pageSize;
-
-            if (_options.UseSlideSize && _pageWidth > 0 && _pageHeight > 0)
-            {
-                pageSize = PageSize.FromPoints(_pageWidth, _pageHeight);
+                var factor = Math.Min(1, MaxPageSize / Math.Max(slideWidth, slideHeight));
+                size = new PageSize(slideWidth * factor, slideHeight * factor);
             }
             else
             {
-                pageSize = _options.PageSize ?? PageSize.A4();
-                if (_options.Landscape)
+                size = _options.PageSize ?? PageSize.A4();
+                size = _options.Landscape ? size.Landscape() : size;
+                (left, top, right, bottom) = (_options.MarginLeft, _options.MarginTop, _options.MarginRight, _options.MarginBottom);
+                if (!(size.Width - left - right >= 10 && size.Height - top - bottom >= 10))
+                    throw new ArgumentException("The margins leave no space for content");
+            }
+
+            var (columns, rows) = GetGrid(size);
+            var cellWidth = (size.Width - left - right - (columns - 1) * Gap) / columns;
+            var cellHeight = (size.Height - top - bottom - (rows - 1) * Gap) / rows;
+            if (cellWidth <= 0 || cellHeight <= 0)
+                throw new ArgumentException("The margins leave no space for content");
+            var scale = Math.Min(cellWidth / slideWidth, cellHeight / slideHeight);
+
+            var pdf = PdfDocument.Create();
+            var breaker = new LineBreaker();
+            Page.Page? page = null;
+            var (index, pages) = (0, 0);
+            foreach (var slide in reader.Read(_options.Slides))
+            {
+                var position = index++ % (columns * rows);
+                if (page == null || position == 0)
                 {
-                    pageSize = pageSize.Landscape();
+                    if (++pages > _options.Limits.MaxPages)
+                        throw new ConversionException("The document has more than " + _options.Limits.MaxPages + " pages");
+                    page = new Page.Page(size);
+                    pdf.AddPageObject(page);
                 }
-            }
 
-            _document.AddPage(pageSize);
-            _currentPage = _document.CurrentPage;
-        }
-
-        private void RenderSlide(PptxSlide slide, int slideNum)
-        {
-            var pageSize = _options.PageSize ?? PageSize.A4();
-            if (_options.Landscape)
-            {
-                pageSize = pageSize.Landscape();
-            }
-
-            double pdfWidth, pdfHeight;
-            if (_options.UseSlideSize && _pageWidth > 0 && _pageHeight > 0)
-            {
-                pdfWidth = _pageWidth;
-                pdfHeight = _pageHeight;
-            }
-            else
-            {
-                pdfWidth = pageSize.Width;
-                pdfHeight = pageSize.Height;
-            }
-
-            // Calculate scale factors
-            var scaleX = pdfWidth / (_pageWidth > 0 ? _pageWidth : pdfWidth);
-            var scaleY = pdfHeight / (_pageHeight > 0 ? _pageHeight : pdfHeight);
-            var scale = Math.Min(scaleX, scaleY);
-
-            // Sort elements by Y position (top to bottom)
-            var sortedElements = slide.Elements.OrderBy(e => e.Y).ToList();
-
-            foreach (var element in sortedElements)
-            {
-                RenderElement(element, pdfWidth, pdfHeight, scale);
-            }
-
-            // Add slide number if enabled
-            if (_options.ShowSlideNumbers)
-            {
-                var numOptions = new TextOptions
-                {
-                    FontName = "Helvetica",
-                    FontSize = 10
-                };
-                _currentPage.AddText($"Slide {slideNum}", pdfWidth - 60, 20, numOptions);
-            }
-        }
-
-        private void RenderElement(PptxElement element, double pdfWidth, double pdfHeight, double scale)
-        {
-            // Convert position (PPTX Y is from top, PDF Y is from bottom)
-            var x = element.X * scale + _options.MarginLeft;
-            var y = pdfHeight - (element.Y * scale) - _options.MarginTop;
-
-            foreach (var run in element.TextRuns)
-            {
-                if (string.IsNullOrEmpty(run.Text))
-                {
-                    y -= run.FontSize * scale * 1.2;
+                // The slide is in the middle of its part of the page.
+                var x = left + position % columns * (cellWidth + Gap) + (cellWidth - slideWidth * scale) / 2;
+                var y = size.Height - top - position / columns * (cellHeight + Gap) - cellHeight + (cellHeight - slideHeight * scale) / 2;
+                var stream = page.Graphics;
+                stream.SaveState().Transform(scale, 0, 0, scale, x, y);
+                stream.Rectangle(0, 0, slideWidth, slideHeight).Clip().EndPath();
+                stream.SetFillColor((slide.Background ?? new Rgba(1, 1, 1, 1)).ToRgbColor()).Rectangle(0, 0, slideWidth, slideHeight).Fill();
+                foreach (var shape in slide.Shapes)
+                    DrawShape(page, shape, breaker, slideWidth, slideHeight);
+                stream.RestoreState();
+                if (isWholePage)
                     continue;
-                }
 
-                var fontSize = run.FontSize * scale;
-                if (fontSize < 6) fontSize = 6;
-                if (fontSize > 72) fontSize = 72;
-
-                // Adjust font size based on element type
-                if (element.Type == PptxElementType.Title)
+                stream.SaveState().SetLineWidth(1).SetStrokeColor(FrameColor);
+                stream.Rectangle(x, y, slideWidth * scale, slideHeight * scale).Stroke().RestoreState();
+                if (_options.ShowSlideNumbers)
                 {
-                    fontSize = Math.Max(fontSize, 24);
-                }
-                else if (element.Type == PptxElementType.Subtitle)
-                {
-                    fontSize = Math.Max(fontSize, 18);
-                }
-
-                var fontName = "Helvetica";
-                if (run.Bold && run.Italic)
-                {
-                    fontName = "Helvetica-BoldOblique";
-                }
-                else if (run.Bold)
-                {
-                    fontName = "Helvetica-Bold";
-                }
-                else if (run.Italic)
-                {
-                    fontName = "Helvetica-Oblique";
-                }
-
-                var options = new TextOptions
-                {
-                    FontName = fontName,
-                    FontSize = fontSize
-                };
-
-                if (run.Color != null)
-                {
-                    options.ColorR = run.Color.Value.r;
-                    options.ColorG = run.Color.Value.g;
-                    options.ColorB = run.Color.Value.b;
-                }
-
-                // Calculate X based on alignment
-                var textX = x;
-                if (run.Alignment == "ctr" && element.Width > 0)
-                {
-                    var textWidth = run.Text.Length * fontSize * 0.5;
-                    textX = x + (element.Width * scale - textWidth) / 2;
-                }
-                else if (run.Alignment == "r" && element.Width > 0)
-                {
-                    var textWidth = run.Text.Length * fontSize * 0.5;
-                    textX = x + element.Width * scale - textWidth;
-                }
-
-                // Add bullet if needed
-                if (run.BulletLevel >= 0)
-                {
-                    var indent = 20 + run.BulletLevel * 15;
-                    var bulletOptions = new TextOptions
-                    {
-                        FontName = "Helvetica",
-                        FontSize = fontSize
-                    };
-                    _currentPage.AddText("•", textX + indent - 10, y, bulletOptions);
-                    textX += indent;
-                }
-
-                // Word wrap long text
-                var maxWidth = element.Width > 0 ? element.Width * scale : pdfWidth - x - _options.MarginRight;
-                var lines = WrapText(run.Text, maxWidth, fontSize);
-
-                foreach (var line in lines)
-                {
-                    if (y > 0 && y < pdfHeight)
-                    {
-                        _currentPage.AddText(line, textX, y, options);
-                    }
-                    y -= fontSize * 1.3;
+                    page.AddText(
+                        slide.Number.ToString(CultureInfo.InvariantCulture),
+                        columns * rows > 1 ? x : size.Width - right - 20, columns * rows > 1 ? y - 11 : bottom - 15,
+                        new TextStyle(Fonts.Resolve(_options.DefaultFontFamily), 10, new RgbColor(0.5, 0.5, 0.5)));
                 }
             }
+
+            if (page == null)
+            {
+                if (_options.Slides != null)
+                    throw new ArgumentException("The presentation has none of the selected slides");
+                pdf.AddPageObject(new Page.Page(size));
+            }
+            AddMissing(warnings, breaker.MissingCharacters);
+
+            return pdf;
         }
 
-        private List<string> WrapText(string text, double maxWidth, double fontSize)
+        /// <summary>Gets the number of columns and rows of slides on a page.</summary>
+        private (int Columns, int Rows) GetGrid(PageSize size)
         {
-            var lines = new List<string>();
-            var charWidth = fontSize * 0.5;
-            var maxChars = (int)(maxWidth / charWidth);
-
-            if (maxChars <= 0) maxChars = 1;
-
-            var words = text.Split(' ');
-            var currentLine = new StringBuilder();
-
-            foreach (var word in words)
+            var isLandscape = size.Width > size.Height;
+            switch (_options.SlidesPerPage)
             {
-                if (currentLine.Length + word.Length + 1 <= maxChars)
-                {
-                    if (currentLine.Length > 0)
-                    {
-                        currentLine.Append(' ');
-                    }
-                    currentLine.Append(word);
-                }
-                else
-                {
-                    if (currentLine.Length > 0)
-                    {
-                        lines.Add(currentLine.ToString());
-                        currentLine.Clear();
-                    }
-                    currentLine.Append(word);
-                }
+                case 1: return (1, 1);
+                case 2: return isLandscape ? (2, 1) : (1, 2);
+                case 4: return (2, 2);
+                case 6: return isLandscape ? (3, 2) : (2, 3);
+                case 9: return (3, 3);
+                default: throw new ArgumentException("The number of slides on a page must be 1, 2, 4, 6 or 9");
             }
-
-            if (currentLine.Length > 0)
-            {
-                lines.Add(currentLine.ToString());
-            }
-
-            if (lines.Count == 0)
-            {
-                lines.Add("");
-            }
-
-            return lines;
         }
-    }
 
-    /// <summary>
-    /// Options for PPTX to PDF conversion.
-    /// </summary>
-    public sealed class PptxToPdfOptions
-    {
-        /// <summary>
-        /// Page size for the output PDF. If UseSlideSize is true, this is ignored.
-        /// </summary>
-        public PageSize? PageSize { get; set; }
+        private static void DrawShape(Page.Page page, PptxShape shape, LineBreaker breaker, double slideWidth, double slideHeight)
+        {
+            var stream = page.Graphics;
+            var bottom = slideHeight - shape.Y - shape.Height;
+            if (shape.Geometry == PptxGeometry.Line)
+            {
+                if (shape.Stroke is Rgba color)
+                {
+                    var (start, end) = shape.IsRising ? (bottom, bottom + shape.Height) : (bottom + shape.Height, bottom);
+                    stream.SaveState().SetLineWidth(shape.StrokeWidth).SetStrokeColor(color.ToRgbColor());
+                    stream.MoveTo(shape.X, start).LineTo(shape.X + shape.Width, end).Stroke().RestoreState();
+                }
+            }
+            else if ((shape.Fill != null || shape.Stroke != null) && shape.Width > 0 && shape.Height > 0)
+            {
+                DrawOutline(stream, shape, bottom);
+            }
 
-        /// <summary>
-        /// Whether to use landscape orientation.
-        /// </summary>
-        public bool Landscape { get; set; } = true;
+            if (shape.Image != null && shape.Width > 0 && shape.Height > 0)
+                page.DrawImage(shape.Image, shape.X, bottom, shape.Width, shape.Height);
+            if (shape.Paragraphs.Count > 0)
+                DrawText(page, shape, breaker, slideWidth, slideHeight);
+        }
 
-        /// <summary>
-        /// Whether to use the original slide dimensions for PDF page size.
-        /// </summary>
-        public bool UseSlideSize { get; set; } = true;
+        private static void DrawOutline(ContentStream stream, PptxShape shape, double bottom)
+        {
+            stream.SaveState();
+            if (shape.Fill is Rgba fill)
+                stream.SetFillColor(fill.ToRgbColor());
+            if (shape.Stroke is Rgba stroke)
+                stream.SetStrokeColor(stroke.ToRgbColor()).SetLineWidth(shape.StrokeWidth);
 
-        /// <summary>
-        /// Left margin in points.
-        /// </summary>
-        public double MarginLeft { get; set; } = 20;
+            if (shape.Geometry == PptxGeometry.Ellipse)
+                stream.Ellipse(shape.X + shape.Width / 2, bottom + shape.Height / 2, shape.Width / 2, shape.Height / 2).ClosePath();
+            else
+                stream.Rectangle(shape.X, bottom, shape.Width, shape.Height);
 
-        /// <summary>
-        /// Right margin in points.
-        /// </summary>
-        public double MarginRight { get; set; } = 20;
+            if (shape.Stroke == null)
+                stream.Fill();
+            else if (shape.Fill == null)
+                stream.Stroke();
+            else
+                stream.FillAndStroke();
+            stream.RestoreState();
+        }
 
-        /// <summary>
-        /// Top margin in points.
-        /// </summary>
-        public double MarginTop { get; set; } = 20;
+        private static void DrawText(Page.Page page, PptxShape shape, LineBreaker breaker, double slideWidth, double slideHeight)
+        {
+            // Text is placed in the largest rectangle inside an ellipse.
+            var side = shape.Geometry == PptxGeometry.Ellipse ? (1 - Math.Sqrt(0.5)) / 2 : 0;
+            var left = shape.Insets[0] + shape.Width * side;
+            var top = shape.Insets[1] + shape.Height * side;
+            var right = shape.Insets[2] + shape.Width * side;
+            var bottom = shape.Insets[3] + shape.Height * side;
+            var width = shape.Width - left - right;
+            // Without a usable size the text gets the space up to the edge of the slide.
+            if (width < 10)
+                width = Math.Max(10, slideWidth - shape.X - left - right);
 
-        /// <summary>
-        /// Bottom margin in points.
-        /// </summary>
-        public double MarginBottom { get; set; } = 20;
+            var (markers, lines, height) = BreakText(shape, breaker, width);
+            if (shape.IsCentered && lines.Count > 0)
+            {
+                var start = lines.Min(line => line.X);
+                var end = lines.Max(line => line.X + line.Line.Width);
+                left += (width - end + start) / 2 - start;
+            }
 
-        /// <summary>
-        /// Whether to show slide numbers on each page.
-        /// </summary>
-        public bool ShowSlideNumbers { get; set; } = true;
+            var y = shape.Y + top;
+            if (shape.Height > 0 && (shape.Anchor == "ctr" || shape.Anchor == "b"))
+                y += (shape.Height - top - bottom - height) / (shape.Anchor == "b" ? 1 : 2);
 
-        /// <summary>
-        /// PDF version to generate.
-        /// </summary>
-        public string PdfVersion { get; set; } = "1.4";
-    }
+            var elements = new List<LayoutElement>();
+            foreach (var (line, x, distance) in markers.Concat(lines))
+            {
+                elements.Clear();
+                foreach (var segment in line.Segments)
+                    LayoutEngine.AddSegment(elements, segment, shape.X + left + x, 0);
+                foreach (var element in elements)
+                {
+                    element.Y = slideHeight - y - distance - line.Ascent - element.Y;
+                    LayoutRenderer.RenderElement(page, element);
+                }
+            }
+        }
 
-    internal sealed class PptxSlide
-    {
-        public List<PptxElement> Elements { get; } = new List<PptxElement>();
-    }
+        /// <summary>Breaks the paragraphs of a shape into lines. Y is the distance from the top of the text.</summary>
+        private static (List<(TextLine Line, double X, double Y)> Markers, List<(TextLine Line, double X, double Y)> Lines, double Height) BreakText(
+            PptxShape shape, LineBreaker breaker, double width)
+        {
+            const double unlimited = 1e6;
+            var lines = new List<(TextLine, double, double)>();
+            var markers = new List<(TextLine, double, double)>();
+            var y = 0.0;
+            foreach (var paragraph in shape.Paragraphs)
+            {
+                var margin = Math.Min(paragraph.MarginLeft, width - 10);
+                var available = width - margin;
+                if (paragraph != shape.Paragraphs[0])
+                    y += paragraph.SpaceBefore;
 
-    internal enum PptxElementType
-    {
-        TextBox,
-        Title,
-        Subtitle,
-        Body,
-        Image
-    }
+                var marker = paragraph.Marker;
+                var indent = marker == null ? Math.Max(0, paragraph.Indent) : 0;
+                foreach (var line in breaker.Break(paragraph.Runs, shape.Wraps ? available : unlimited, indent))
+                {
+                    var offset = paragraph.Align == "center" ? (available - line.Width) / 2
+                        : paragraph.Align == "right" ? available - line.Width : 0;
+                    offset = margin + (shape.Wraps ? Math.Max(0, offset) : offset);
+                    if (marker != null)
+                    {
+                        var text = breaker.Break(new List<TextRun> { marker }, unlimited)[0];
+                        var distance = paragraph.Indent < 0 ? -paragraph.Indent : text.Width + 4;
+                        markers.Add((text, offset - distance, y + line.Ascent - text.Ascent));
+                        marker = null;
+                    }
+                    lines.Add((line, offset, y));
+                    y += line.Height;
+                }
+                y += paragraph.SpaceAfter;
+            }
 
-    internal sealed class PptxElement
-    {
-        public PptxElementType Type { get; set; }
-        public double X { get; set; }
-        public double Y { get; set; }
-        public double Width { get; set; }
-        public double Height { get; set; }
-        public string? PlaceholderType { get; set; }
-        public List<PptxTextRun> TextRuns { get; } = new List<PptxTextRun>();
-    }
-
-    internal sealed class PptxTextRun
-    {
-        public string Text { get; set; } = "";
-        public double FontSize { get; set; } = 18;
-        public bool Bold { get; set; }
-        public bool Italic { get; set; }
-        public (double r, double g, double b)? Color { get; set; }
-        public string? Alignment { get; set; }
-        public int BulletLevel { get; set; } = -1;
+            return (markers, lines, y);
+        }
     }
 }

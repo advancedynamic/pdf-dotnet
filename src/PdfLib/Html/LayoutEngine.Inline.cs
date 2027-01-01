@@ -384,7 +384,7 @@ namespace PdfLib.Html
             };
         }
 
-        private static string ToUpper(string text) => text.ToUpperInvariant().Replace("\u00DF", "SS");
+        internal static string ToUpper(string text) => text.ToUpperInvariant().Replace("\u00DF", "SS");
 
         private static string Capitalize(string text)
         {
