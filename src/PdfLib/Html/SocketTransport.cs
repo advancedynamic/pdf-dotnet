@@ -18,9 +18,15 @@ namespace PdfLib.Html
 
         public HttpResponse Get(HttpRequest request)
         {
+            // The timer can be a little earlier than the deadline.
+            var isStopped = 0;
             using (var socket = new Socket(request.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp))
             // Ends whatever is going on, also a TLS handshake that gets one byte at a time
-            using (new Timer(_ => socket.Dispose(), null, request.Deadline.Remaining, Timeout.Infinite))
+            using (new Timer(_ =>
+            {
+                Interlocked.Exchange(ref isStopped, 1);
+                socket.Dispose();
+            }, null, request.Deadline.Remaining, Timeout.Infinite))
             {
                 try
                 {
@@ -38,7 +44,7 @@ namespace PdfLib.Html
                 catch (System.Exception e) when (e is IOException || e is SocketException || e is ObjectDisposedException ||
                     e is AuthenticationException || e is InvalidOperationException)
                 {
-                    throw new ConversionException(request.Deadline.IsOver
+                    throw new ConversionException(Volatile.Read(ref isStopped) == 1 || request.Deadline.IsOver
                         ? "The request took too long" : "Could not load from " + request.Host + ": " + e.Message, e);
                 }
             }
