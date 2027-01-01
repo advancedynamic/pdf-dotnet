@@ -92,6 +92,8 @@ The standard fonts only have Western European characters. Use `RegisterFont` wit
 
 Untrusted HTML can not read local files or reach the network. `AllowRemoteImages()` and `ConvertUrl()` only connect to
 public servers. Documents that are too large or nested too deeply throw a `ConversionException`.
+How deep depends on the stack of the thread, up to 256 elements. With 1 MB at least 120 nested inline blocks or 190 other blocks
+are accepted, with 512 KB, as on macOS with .NET 8, about 80 or 150, and with 256 KB, as in some web servers, about 30 or 50.
 
 ## RDLC reports
 
@@ -499,4 +501,4 @@ Contributions are welcome! Please read our contributing guidelines before submit
 
 ## Related Projects
 
-- [pdf-lib (PHP)](../pdf-lib) - The PHP version of this library
+- [pdf-lib (PHP)](https://github.com/advancedynamic/pdf-lib) - The PHP version of this library

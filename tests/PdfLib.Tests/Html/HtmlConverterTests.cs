@@ -166,7 +166,7 @@ namespace PdfLib.Tests.Html
         public void UnusualDocumentsAreConvertedQuickly(string html)
         {
             var watch = Stopwatch.StartNew();
-            var pdf = new HtmlConverter().Convert(html).Render();
+            var pdf = TestThread.Run(() => new HtmlConverter().Convert(html).Render());
             watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(20));
             using (var document = PdfDocument.Open(pdf))
                 document.NumberOfPages.Should().BePositive();

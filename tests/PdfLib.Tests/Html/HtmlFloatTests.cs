@@ -261,8 +261,8 @@ namespace PdfLib.Tests.Html
         public void ManyBoxesAreFast()
         {
             var watch = Stopwatch.StartNew();
-            Layout(Repeat("<div style=\"float:left;width:0.1px;height:9000px\">a</div>", 1000) + Repeat("<p>x</p>", 1000) +
-                Repeat("<div style=\"position:absolute;right:1px\"><div style=\"float:left\">a", 100));
+            TestThread.Run(() => Layout(Repeat("<div style=\"float:left;width:0.1px;height:9000px\">a</div>", 1000) + Repeat("<p>x</p>", 1000) +
+                Repeat("<div style=\"position:absolute;right:1px\"><div style=\"float:left\">a", 100)));
 
             watch.Elapsed.TotalSeconds.Should().BeLessThan(10);
         }
