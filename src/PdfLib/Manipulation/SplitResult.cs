@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using PdfLib.Parser;
 
 namespace PdfLib.Manipulation
 {
@@ -95,31 +96,7 @@ namespace PdfLib.Manipulation
 
         private int CountPages()
         {
-            // Simple page count extraction from PDF
-            var content = GetContent();
-            var count = 0;
-            var index = 0;
-
-            while ((index = content.IndexOf("/Type /Page", index, StringComparison.Ordinal)) != -1)
-            {
-                // Make sure it's not /Type /Pages
-                var checkEnd = index + 15;
-                if (checkEnd < content.Length)
-                {
-                    var substring = content.Substring(index, Math.Min(15, content.Length - index));
-                    if (!substring.Contains("/Pages"))
-                    {
-                        count++;
-                    }
-                }
-                else
-                {
-                    count++;
-                }
-                index++;
-            }
-
-            return Math.Max(1, count);
+            return PdfParser.FromBytes(_content).GetPageCount();
         }
     }
 }

@@ -3,11 +3,9 @@ using System.IO;
 using FluentAssertions;
 using PdfLib.Document;
 using PdfLib.Page;
-#if !NO_ZXING
 using PdfLib.Content.QrCode;
 using PdfLib.Color;
 using PdfLib.Manipulation;
-#endif
 using Xunit;
 using PdfPage = PdfLib.Page.Page;
 
@@ -895,7 +893,6 @@ namespace PdfLib.Tests
 
         #region QR Code Examples
 
-#if !NO_ZXING
         [Fact]
         public void Example_QrCode_Basic()
         {
@@ -1274,7 +1271,6 @@ namespace PdfLib.Tests
             File.Exists(outputPath).Should().BeTrue();
             new FileInfo(outputPath).Length.Should().BeGreaterThan(0);
         }
-#endif
 
         #endregion
 

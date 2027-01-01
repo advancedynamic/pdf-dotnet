@@ -96,6 +96,11 @@ namespace PdfLib.Writer
                     WriteReference(reference);
                     break;
 
+                case PdfPlaceholder placeholder:
+                    placeholder.Position = Position;
+                    Write(placeholder.Text);
+                    break;
+
                 default:
                     throw new Exception.WriterException($"Unknown object type: {obj.GetType()}");
             }
@@ -166,64 +171,52 @@ namespace PdfLib.Writer
 
         private void WriteLiteralString(PdfString s)
         {
-            Write("(");
+            var text = new StringBuilder("(", s.Bytes.Length + 2);
             foreach (var b in s.Bytes)
             {
                 switch (b)
                 {
-                    case (byte)'\n': Write("\\n"); break;
-                    case (byte)'\r': Write("\\r"); break;
-                    case (byte)'\t': Write("\\t"); break;
-                    case (byte)'\b': Write("\\b"); break;
-                    case (byte)'\f': Write("\\f"); break;
-                    case (byte)'(': Write("\\("); break;
-                    case (byte)')': Write("\\)"); break;
-                    case (byte)'\\': Write("\\\\"); break;
+                    case (byte)'\n': text.Append("\\n"); break;
+                    case (byte)'\r': text.Append("\\r"); break;
+                    case (byte)'\t': text.Append("\\t"); break;
+                    case (byte)'\b': text.Append("\\b"); break;
+                    case (byte)'\f': text.Append("\\f"); break;
+                    case (byte)'(': text.Append("\\("); break;
+                    case (byte)')': text.Append("\\)"); break;
+                    case (byte)'\\': text.Append("\\\\"); break;
                     default:
+                        // Escapes are octal.
                         if (b < 32 || b > 126)
-                        {
-                            // Escapes are octal.
-                            Write("\\" + Convert.ToString(b, 8).PadLeft(3, '0'));
-                        }
+                            text.Append('\\').Append(Convert.ToString(b, 8).PadLeft(3, '0'));
                         else
-                        {
-                            WriteBytes(new[] { b });
-                        }
+                            text.Append((char)b);
                         break;
                 }
             }
-            Write(")");
+
+            Write(text.Append(')').ToString());
         }
 
         private void WriteHexString(PdfString s)
         {
-            Write("<");
-            foreach (var b in s.Bytes)
-            {
-                Write($"{b:X2}");
-            }
-            Write(">");
+            Write("<" + BitConverter.ToString(s.Bytes).Replace("-", "") + ">");
         }
 
         /// <summary>
-        /// Writes a name object.
+        /// Writes a name.
         /// </summary>
         public void WriteName(PdfName name)
         {
-            Write("/");
+            var text = new StringBuilder("/", name.Value.Length + 1);
             foreach (var c in name.Value)
             {
-                if (c < 33 || c > 126 || c == '#' || c == '/' || c == '[' || c == ']' ||
-                    c == '(' || c == ')' || c == '<' || c == '>' || c == '{' || c == '}' ||
-                    c == '%')
-                {
-                    Write($"#{(int)c:X2}");
-                }
+                if (c < 33 || c > 126 || "#/[]()<>{}%".IndexOf(c) >= 0)
+                    text.Append('#').Append(((int)c).ToString("X2", CultureInfo.InvariantCulture));
                 else
-                {
-                    Write(c.ToString());
-                }
+                    text.Append(c);
             }
+
+            Write(text.ToString());
         }
 
         /// <summary>

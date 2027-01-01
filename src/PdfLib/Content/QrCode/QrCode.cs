@@ -3,12 +3,10 @@ using System.Collections.Generic;
 using PdfLib.Color;
 using PdfLib.Exception;
 
-#if !NO_ZXING
 using ZXing;
 using ZXing.Common;
 using ZXing.QrCode;
 using ZXing.QrCode.Internal;
-#endif
 
 namespace PdfLib.Content.QrCode
 {
@@ -18,7 +16,6 @@ namespace PdfLib.Content.QrCode
     /// </summary>
     public sealed class QrCode
     {
-#if !NO_ZXING
         private readonly bool[,] _matrix;
         private readonly QrCodeOptions _options;
 
@@ -211,70 +208,5 @@ namespace PdfLib.Content.QrCode
                 "Cannot change error correction level after creation. " +
                 "Create a new QR code with the desired options instead.");
         }
-#else
-        // Stub implementation for .NET Framework 4.5 where ZXing is not available
-
-        /// <summary>
-        /// Gets the number of modules (dots) on each side of the QR code.
-        /// </summary>
-        public int ModuleCount => 0;
-
-        /// <summary>
-        /// Gets the total width in PDF points.
-        /// </summary>
-        public double Width => 0;
-
-        /// <summary>
-        /// Gets the total height in PDF points.
-        /// </summary>
-        public double Height => 0;
-
-        /// <summary>
-        /// Gets the options used for this QR code.
-        /// </summary>
-        public QrCodeOptions Options => QrCodeOptions.Default();
-
-        private QrCode() { }
-
-        /// <summary>
-        /// Creates a QR code from the specified content.
-        /// Not supported on .NET Framework 4.5.
-        /// </summary>
-        /// <exception cref="PlatformNotSupportedException">Always thrown on .NET Framework 4.5.</exception>
-        public static QrCode Create(string content, QrCodeOptions? options = null)
-        {
-            throw new PlatformNotSupportedException(
-                "QR code generation requires ZXing.Net which is not available on .NET Framework 4.5. " +
-                "Please use .NET Framework 4.8, .NET Standard 2.0, or .NET 8.0+.");
-        }
-
-        /// <summary>
-        /// Renders the QR code to a content stream.
-        /// Not supported on .NET Framework 4.5.
-        /// </summary>
-        public void Render(ContentStream stream, double x, double y)
-        {
-            throw new PlatformNotSupportedException(
-                "QR code generation is not available on .NET Framework 4.5.");
-        }
-
-        /// <summary>Sets the error correction level.</summary>
-        public QrCode SetErrorCorrection(ErrorCorrectionLevel level) => this;
-
-        /// <summary>Sets the module size.</summary>
-        public QrCode SetModuleSize(double size) => this;
-
-        /// <summary>Sets the quiet zone.</summary>
-        public QrCode SetQuietZone(int modules) => this;
-
-        /// <summary>Sets the foreground color.</summary>
-        public QrCode SetForegroundColor(IColor color) => this;
-
-        /// <summary>Sets the background color.</summary>
-        public QrCode SetBackgroundColor(IColor color) => this;
-
-        /// <summary>Gets the raw QR code matrix.</summary>
-        public bool[,] GetMatrix() => new bool[0, 0];
-#endif
     }
 }

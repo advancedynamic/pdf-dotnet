@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Text;
 using PdfLib.Page;
 using PdfLib.Parser.Objects;
+using PdfLib.Writer;
 
 namespace PdfLib.Document
 {
@@ -200,132 +200,49 @@ namespace PdfLib.Document
         /// </summary>
         public void WriteTo(Stream stream)
         {
-            using (var writer = new StreamWriter(stream, Encoding.GetEncoding("ISO-8859-1"), 4096, true))
+            var writer = new PdfWriter { Version = _version };
+            writer.Root = writer.ReserveObject();
+            var pages = writer.ReserveObject();
+            var font = writer.ReserveObject();
+            var catalog = new PdfDictionary();
+            catalog.Set("Type", PdfName.Create("Catalog"));
+            catalog.Set("Pages", pages);
+            writer.SetObject(writer.Root, catalog);
+
+            var kids = new PdfArray();
+            foreach (var page in _pages)
             {
-                // Use dictionary to track offsets by object number, not write order
-                var objectOffsets = new Dictionary<int, long>();
-                var nextObjNum = 1;
+                var content = Encoding.GetEncoding("ISO-8859-1").GetBytes(page.GetContentStream());
+                var fonts = new PdfDictionary();
+                fonts.Set("F1", font);
+                var resources = new PdfDictionary();
+                resources.Set("Font", fonts);
 
-                // Write header
-                writer.Write($"%PDF-{_version}\n");
-                writer.Write("%\xE2\xE3\xCF\xD3\n"); // Binary marker
-                writer.Flush();
-
-                // Object 1: Catalog
-                var catalogObjNum = nextObjNum++;
-                objectOffsets[catalogObjNum] = stream.Position;
-                var pagesObjNum = nextObjNum; // Will be written next
-                writer.Write($"{catalogObjNum} 0 obj\n");
-                writer.Write($"<</Type /Catalog /Pages {pagesObjNum} 0 R>>\n");
-                writer.Write("endobj\n");
-                writer.Flush();
-
-                // Object 2: Pages
-                var pagesStartObjNum = nextObjNum++;
-                objectOffsets[pagesStartObjNum] = stream.Position;
-                var pageObjNums = new List<int>();
-
-                // Reserve object numbers for pages and their content streams
-                for (int i = 0; i < _pages.Count; i++)
-                {
-                    pageObjNums.Add(nextObjNum);
-                    nextObjNum += 2; // One for page, one for content stream
-                }
-
-                // Write Pages object
-                var kidsArray = new StringBuilder();
-                foreach (var pageObjNum in pageObjNums)
-                {
-                    if (kidsArray.Length > 0) kidsArray.Append(" ");
-                    kidsArray.Append($"{pageObjNum} 0 R");
-                }
-
-                writer.Write($"{pagesStartObjNum} 0 obj\n");
-                writer.Write($"<</Type /Pages /Kids [{kidsArray}] /Count {_pages.Count}>>\n");
-                writer.Write("endobj\n");
-                writer.Flush();
-
-                // Write font resources (shared)
-                var fontObjNum = nextObjNum++;
-                objectOffsets[fontObjNum] = stream.Position;
-                writer.Write($"{fontObjNum} 0 obj\n");
-                writer.Write("<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>\n");
-                writer.Write("endobj\n");
-                writer.Flush();
-
-                // Write each page and its content stream
-                for (int i = 0; i < _pages.Count; i++)
-                {
-                    var page = _pages[i];
-                    var pageObjNum = pageObjNums[i];
-                    var contentObjNum = pageObjNum + 1;
-
-                    // Write content stream first
-                    var content = page.GetContentStream();
-                    var contentBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(content);
-
-                    objectOffsets[contentObjNum] = stream.Position;
-                    writer.Write($"{contentObjNum} 0 obj\n");
-                    writer.Write($"<</Length {contentBytes.Length}>>\n");
-                    writer.Write("stream\n");
-                    writer.Flush();
-                    stream.Write(contentBytes, 0, contentBytes.Length);
-                    writer.Write("\nendstream\n");
-                    writer.Write("endobj\n");
-                    writer.Flush();
-
-                    // Write page object
-                    objectOffsets[pageObjNum] = stream.Position;
-                    var mediaBox = string.Format(CultureInfo.InvariantCulture, "[0 0 {0:F2} {1:F2}]", page.Width, page.Height);
-                    writer.Write($"{pageObjNum} 0 obj\n");
-                    writer.Write($"<</Type /Page /Parent {pagesStartObjNum} 0 R /MediaBox {mediaBox} ");
-                    writer.Write($"/Contents {contentObjNum} 0 R ");
-                    writer.Write($"/Resources <</Font <</F1 {fontObjNum} 0 R>>>>");
-
-                    if (page.Rotation != 0)
-                        writer.Write($" /Rotate {page.Rotation}");
-
-                    writer.Write(">>\n");
-                    writer.Write("endobj\n");
-                    writer.Flush();
-                }
-
-                // Write Info dictionary
-                var infoObjNum = nextObjNum++;
-                objectOffsets[infoObjNum] = stream.Position;
-                writer.Write($"{infoObjNum} 0 obj\n");
-                writer.Write(_metadata.ToDictionary().ToPdfString() + "\n");
-                writer.Write("endobj\n");
-                writer.Flush();
-
-                // Write xref table
-                var xrefOffset = stream.Position;
-                var totalObjects = nextObjNum;
-                writer.Write("xref\n");
-                writer.Write($"0 {totalObjects}\n");
-                writer.Write("0000000000 65535 f \n"); // Free entry
-
-                // Write xref entries in object number order (1, 2, 3, ...)
-                for (int objNum = 1; objNum < totalObjects; objNum++)
-                {
-                    if (objectOffsets.TryGetValue(objNum, out var offset))
-                    {
-                        writer.Write($"{offset:D10} 00000 n \n");
-                    }
-                    else
-                    {
-                        // Should not happen, but handle gracefully
-                        writer.Write("0000000000 65535 f \n");
-                    }
-                }
-
-                // Write trailer
-                writer.Write("trailer\n");
-                writer.Write($"<</Size {totalObjects} /Root {catalogObjNum} 0 R /Info {infoObjNum} 0 R>>\n");
-                writer.Write("startxref\n");
-                writer.Write($"{xrefOffset}\n");
-                writer.Write("%%EOF\n");
+                var dictionary = new PdfDictionary();
+                dictionary.Set("Type", PdfName.Create("Page"));
+                dictionary.Set("Parent", pages);
+                dictionary.Set("MediaBox", new PdfArray(PdfNumber.Int(0), PdfNumber.Int(0),
+                    PdfNumber.Real(Math.Round(page.Width, 2)), PdfNumber.Real(Math.Round(page.Height, 2))));
+                dictionary.Set("Contents", writer.AddObject(new PdfStream(new PdfDictionary(), content)));
+                dictionary.Set("Resources", resources);
+                if (page.Rotation != 0)
+                    dictionary.Set("Rotate", PdfNumber.Int(page.Rotation));
+                kids.Add(writer.AddObject(dictionary));
             }
+
+            var tree = new PdfDictionary();
+            tree.Set("Type", PdfName.Create("Pages"));
+            tree.Set("Kids", kids);
+            tree.Set("Count", PdfNumber.Int(kids.Count));
+            writer.SetObject(pages, tree);
+
+            var helvetica = new PdfDictionary();
+            helvetica.Set("Type", PdfName.Create("Font"));
+            helvetica.Set("Subtype", PdfName.Create("Type1"));
+            helvetica.Set("BaseFont", PdfName.Create("Helvetica"));
+            writer.SetObject(font, helvetica);
+            writer.Info = writer.AddObject(_metadata.ToDictionary());
+            writer.Write(stream);
         }
 
         private static bool IsValidVersion(string version)

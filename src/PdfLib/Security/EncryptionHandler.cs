@@ -46,11 +46,7 @@ namespace PdfLib.Security
         /// <summary>
         /// Empty byte array for compatibility with older frameworks.
         /// </summary>
-#if NET45
-        protected static readonly byte[] EmptyBytes = new byte[0];
-#else
         protected static readonly byte[] EmptyBytes = Array.Empty<byte>();
-#endif
 
         /// <summary>
         /// Standard encryption padding bytes.

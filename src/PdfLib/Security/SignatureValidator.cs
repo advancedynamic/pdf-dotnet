@@ -4,8 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography.X509Certificates;
 using PdfLib.Exception;
+using PdfLib.Parser;
 using PdfLib.Parser.Objects;
-#if !NO_BOUNCYCASTLE
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Cms;
 using Org.BouncyCastle.Asn1.Ess;
@@ -23,7 +23,6 @@ using Org.BouncyCastle.X509.Store;
 using PdfLib.Security.Validation;
 using BcX509Certificate = Org.BouncyCastle.X509.X509Certificate;
 using SecurityException = PdfLib.Exception.SecurityException;
-#endif
 
 namespace PdfLib.Security
 {
@@ -141,7 +140,6 @@ namespace PdfLib.Security
         public List<string> Warnings { get; } = new List<string>();
     }
 
-#if !NO_BOUNCYCASTLE
     /// <summary>
     /// Validates digital signatures in PDF documents.
     /// Requires .NET Framework 4.8+, .NET Standard 2.0+, or .NET 8.0+.
@@ -169,7 +167,7 @@ namespace PdfLib.Security
         };
 
         private readonly byte[] _pdfData;
-        private readonly RevisionReader _reader;
+        private readonly DocumentReader _reader;
         private readonly RevisionComparer _comparer;
         private readonly List<BcX509Certificate> _trustedRoots = new List<BcX509Certificate>();
         private readonly Dictionary<int, SignatureCheck> _checks = new Dictionary<int, SignatureCheck>();
@@ -191,7 +189,7 @@ namespace PdfLib.Security
         public SignatureValidator(byte[] pdfData)
         {
             _pdfData = pdfData ?? throw new ArgumentNullException(nameof(pdfData));
-            _reader = new RevisionReader(pdfData, pdfData.Length);
+            _reader = new DocumentReader(pdfData, pdfData.Length);
             _comparer = new RevisionComparer(pdfData, _reader, IsIntact);
         }
 
@@ -419,7 +417,7 @@ namespace PdfLib.Security
 
             // Put a marker into the gap and read the object again: it has to come back as /Contents.
             var marker = Guid.NewGuid().ToString("N");
-            var copy = RevisionReader.ReadWithMarker(_pdfData, entry.Position, reference.ObjectNumber, start, resume, marker);
+            var copy = DocumentReader.ReadWithMarker(_pdfData, entry.Position, reference.ObjectNumber, start, resume, marker);
             if (!(copy?.Get("Contents") is PdfString value) || value.Value != marker)
                 throw new SecurityException("The ByteRange leaves out something else than the signature value");
 
@@ -698,5 +696,4 @@ namespace PdfLib.Security
             }
         }
     }
-#endif
 }

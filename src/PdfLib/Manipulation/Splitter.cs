@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using PdfLib.Parser;
 
 namespace PdfLib.Manipulation
 {
@@ -100,12 +101,7 @@ namespace PdfLib.Manipulation
         public int GetPageCount()
         {
             EnsureLoaded();
-            var merger = new Merger();
-            merger.AddContent(_content, "all");
-
-            // Parse page count from content
-            var parser = new SimplePdfParser(_content);
-            return parser.GetPageCount();
+            return PageTree.Collect(DocumentReader.Open(_content)).Count;
         }
 
         /// <summary>

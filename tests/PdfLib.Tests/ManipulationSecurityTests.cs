@@ -285,7 +285,6 @@ namespace PdfLib.Tests
 
         #region Encryption Tests
 
-#if !NO_BOUNCYCASTLE
         [Fact]
         public void Encryption_RC4_40bit()
         {
@@ -319,13 +318,11 @@ namespace PdfLib.Tests
 
             handler.Should().NotBeNull();
         }
-#endif
 
         #endregion
 
         #region Digital Signature Tests
 
-#if !NO_BOUNCYCASTLE
         [Fact]
         public void Signature_CreateTestCertificate()
         {
@@ -501,7 +498,6 @@ namespace PdfLib.Tests
 
             hasSignatures.Should().BeTrue();
         }
-#endif
 
         #endregion
 

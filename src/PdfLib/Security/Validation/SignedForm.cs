@@ -1,7 +1,7 @@
-#if !NO_BOUNCYCASTLE
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using PdfLib.Exception;
+using PdfLib.Parser;
 using PdfLib.Parser.Objects;
 
 namespace PdfLib.Security.Validation
@@ -42,7 +42,7 @@ namespace PdfLib.Security.Validation
         private const int MaxDepth = 100;
         private const int MaxFields = 100000;
 
-        public static List<FieldNode> GetFields(RevisionReader reader)
+        public static List<FieldNode> GetFields(DocumentReader reader)
         {
             var result = new List<FieldNode>();
             var visited = new HashSet<PdfDictionary>(new SameInstance());
@@ -92,4 +92,3 @@ namespace PdfLib.Security.Validation
         }
     }
 }
-#endif

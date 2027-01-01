@@ -135,13 +135,7 @@ namespace PdfLib.Security
             perms[11] = (byte)'b';
             using (var rng = RandomNumberGenerator.Create())
             {
-#if NET45
-                var randomBytes = new byte[4];
-                rng.GetBytes(randomBytes);
-                Array.Copy(randomBytes, 0, perms, 12, 4);
-#else
                 rng.GetBytes(perms, 12, 4);
-#endif
             }
 
             PermsValue = AESEncryptNoPadding(perms, EncryptionKey);

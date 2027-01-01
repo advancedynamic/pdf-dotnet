@@ -217,7 +217,11 @@ namespace PdfLib.Tests
             string Entry(int number) => pdf.IndexOf("\n" + number + " 0 obj", StringComparison.Ordinal) is var at
                 ? (at + 1).ToString("D10", CultureInfo.InvariantCulture) + " 00000 n" : "";
 
-            var result = Single(Sign(Latin1.GetBytes(pdf.Replace(Entry(4), Entry(5)))));
+            Action sign = () => Sign(Latin1.GetBytes(pdf.Replace(Entry(4), Entry(5))));
+            sign.Should().Throw<SecurityException>();
+
+            var signed = Latin1.GetBytes(Latin1.GetString(Sign(Document())).Replace(Entry(4), Entry(5)));
+            var result = Single(Replace(signed, Cms(SignedPart(signed), "SHA256", false)));
 
             result.IsValid.Should().BeFalse();
             result.Errors.Should().ContainSingle().Which.Should().Contain("cross-reference");
@@ -684,8 +688,8 @@ namespace PdfLib.Tests
         private static (byte[] Pdf, string Widget, string Form) Current(byte[] pdf)
         {
             var text = Latin1.GetString(pdf);
-            var at = text.LastIndexOf("/AcroForm ", StringComparison.Ordinal) + 10;
-            var form = text.Substring(at, text.IndexOf(">>", at, StringComparison.Ordinal) + 2 - at);
+            var at = text.LastIndexOf("\n6 0 obj\n", StringComparison.Ordinal) + 9;
+            var form = text.Substring(at, text.IndexOf("\nendobj", at, StringComparison.Ordinal) - at);
             var widget = form.Substring(form.IndexOf("5 0 R ", StringComparison.Ordinal) + 6);
             return (pdf, widget.Substring(0, widget.IndexOf(']')), form);
         }
@@ -706,10 +710,16 @@ namespace PdfLib.Tests
             var body = old.Substring(0, at) + replace + old.Substring(at + search.Length);
             var xref = body.LastIndexOf("xref\n", body.LastIndexOf("startxref", StringComparison.Ordinal), StringComparison.Ordinal);
             var lines = body.Substring(xref).Split('\n');
-            for (var i = 1; i + 1 < lines.Length && lines[i] != "trailer"; i += 2)
+            for (var i = 1; lines[i] != "trailer"; i++)
             {
-                var start = body.LastIndexOf("\n" + lines[i].Split(' ')[0] + " 0 obj\n", StringComparison.Ordinal) + 1;
-                lines[i + 1] = (pdf.Length + start).ToString("D10", CultureInfo.InvariantCulture) + " 00000 n ";
+                var first = int.Parse(lines[i].Split(' ')[0], CultureInfo.InvariantCulture);
+                var last = first + int.Parse(lines[i].Split(' ')[1], CultureInfo.InvariantCulture);
+                for (var number = first; number < last; number++)
+                {
+                    // The first object follows the line end of the original file.
+                    var start = ("\n" + body).LastIndexOf("\n" + number + " 0 obj\n", StringComparison.Ordinal);
+                    lines[++i] = (pdf.Length + start).ToString("D10", CultureInfo.InvariantCulture) + " 00000 n ";
+                }
             }
 
             lines[Array.IndexOf(lines, "startxref") + 1] = (pdf.Length + xref).ToString(CultureInfo.InvariantCulture);

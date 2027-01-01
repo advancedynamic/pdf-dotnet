@@ -1,4 +1,3 @@
-#if !NO_ZXING
 using System;
 using FluentAssertions;
 using PdfLib.Color;
@@ -345,4 +344,3 @@ namespace PdfLib.Tests.Content.QrCode
         }
     }
 }
-#endif
