@@ -426,7 +426,7 @@ namespace PdfLib.Tests
 
             // Changing a signed byte must break the signature.
             var text = System.Text.Encoding.GetEncoding("ISO-8859-1").GetString(signed);
-            signed[text.IndexOf("Document to Sign", StringComparison.Ordinal)] ^= 1;
+            signed[text.IndexOf("/MediaBox", StringComparison.Ordinal) + 1] ^= 1;
             new SignatureValidator(signed).Validate("Signature1").IsValid.Should().BeFalse();
         }
 

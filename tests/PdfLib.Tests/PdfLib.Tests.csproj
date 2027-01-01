@@ -35,6 +35,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Security\Encrypted\*.pdf" LogicalName="%(Filename)" />
+    <EmbeddedResource Include="Content\ImageCases.txt;Font\FontCases.txt" LogicalName="%(Filename)" />
   </ItemGroup>
 
   <ItemGroup>

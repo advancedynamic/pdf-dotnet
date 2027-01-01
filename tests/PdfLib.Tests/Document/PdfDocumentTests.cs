@@ -133,8 +133,9 @@ namespace PdfLib.Tests.Document
             var doc = PdfDocument.Create()
                 .AddPageObject(page);
 
-            var bytes = doc.Render();
-            var content = Encoding.GetEncoding("ISO-8859-1").GetString(bytes);
+            var parser = PdfLib.Parser.PdfParser.FromBytes(doc.Render());
+            var stream = (PdfLib.Parser.Objects.PdfStream)parser.Resolve(parser.GetPage(0).Get("Contents"));
+            var content = Encoding.GetEncoding("ISO-8859-1").GetString(parser.DecodeStream(stream));
 
             content.Should().Contain("BT");
             content.Should().Contain("ET");

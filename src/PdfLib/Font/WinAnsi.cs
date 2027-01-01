@@ -15,19 +15,26 @@ namespace PdfLib.Font
             ['\u017E'] = 0x9E, ['\u0178'] = 0x9F,
         };
 
+        /// <summary>Gets the characters whose code differs from their Unicode value.</summary>
+        public static IReadOnlyDictionary<char, byte> SpecialCharacters => Special;
+
+        /// <summary>Gets the code of a character, or null if the encoding does not have it.</summary>
+        public static byte? GetCode(int codePoint)
+        {
+            if ((codePoint >= 0x20 && codePoint <= 0x7E) || (codePoint >= 0xA0 && codePoint <= 0xFF))
+                return (byte)codePoint;
+            return codePoint <= 0xFFFF && Special.TryGetValue((char)codePoint, out var code) ? code : (byte?)null;
+        }
+
         /// <summary>Gets the codes of a text, or null if it has characters that the encoding does not have.</summary>
         public static byte[]? Encode(string text)
         {
             var result = new byte[text.Length];
             for (var i = 0; i < text.Length; i++)
             {
-                var c = text[i];
-                if ((c >= 0x20 && c <= 0x7E) || (c >= 0xA0 && c <= 0xFF))
-                    result[i] = (byte)c;
-                else if (Special.TryGetValue(c, out var code))
-                    result[i] = code;
-                else
+                if (!(GetCode(text[i]) is byte code))
                     return null;
+                result[i] = code;
             }
 
             return result;

@@ -210,7 +210,6 @@ namespace PdfLib.Document
             var writer = new PdfWriter { Version = _version };
             writer.Root = writer.ReserveObject();
             var pages = writer.ReserveObject();
-            var font = writer.ReserveObject();
             var catalog = new PdfDictionary();
             catalog.Set("Type", PdfName.Create("Catalog"));
             catalog.Set("Pages", pages);
@@ -218,24 +217,10 @@ namespace PdfLib.Document
 
             var kids = new PdfArray();
             var references = new List<PdfReference>();
+            var resources = new Page.PageResourceWriter(writer);
             foreach (var page in _pages)
             {
-                var content = Encoding.GetEncoding("ISO-8859-1").GetBytes(page.GetContentStream());
-                var fonts = new PdfDictionary();
-                fonts.Set("F1", font);
-                var resources = new PdfDictionary();
-                resources.Set("Font", fonts);
-
-                var dictionary = new PdfDictionary();
-                dictionary.Set("Type", PdfName.Create("Page"));
-                dictionary.Set("Parent", pages);
-                dictionary.Set("MediaBox", new PdfArray(PdfNumber.Int(0), PdfNumber.Int(0),
-                    PdfNumber.Real(Math.Round(page.Width, 2)), PdfNumber.Real(Math.Round(page.Height, 2))));
-                dictionary.Set("Contents", writer.AddObject(new PdfStream(new PdfDictionary(), content)));
-                dictionary.Set("Resources", resources);
-                if (page.Rotation != 0)
-                    dictionary.Set("Rotate", PdfNumber.Int(page.Rotation));
-                var reference = writer.AddObject(dictionary);
+                var reference = page.WriteTo(writer, pages, resources);
                 kids.Add(reference);
                 references.Add(reference);
             }
@@ -249,11 +234,6 @@ namespace PdfLib.Document
             tree.Set("Count", PdfNumber.Int(kids.Count));
             writer.SetObject(pages, tree);
 
-            var helvetica = new PdfDictionary();
-            helvetica.Set("Type", PdfName.Create("Font"));
-            helvetica.Set("Subtype", PdfName.Create("Type1"));
-            helvetica.Set("BaseFont", PdfName.Create("Helvetica"));
-            writer.SetObject(font, helvetica);
             writer.Info = writer.AddObject(_metadata.ToDictionary());
             writer.Write(stream);
         }

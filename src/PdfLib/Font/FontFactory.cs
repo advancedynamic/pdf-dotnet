@@ -80,6 +80,12 @@ namespace PdfLib.Font
             return Type1Font.Create(name);
         }
 
+        /// <summary>
+        /// Loads a TrueType font, which is embedded in the document. See <see cref="TrueTypeFont.FromFile"/>.
+        /// </summary>
+        public static TrueTypeFont FromFile(string path, bool ignoreEmbeddingRestrictions = false) =>
+            TrueTypeFont.FromFile(path, ignoreEmbeddingRestrictions);
+
         // Convenience methods for standard fonts
         public static Type1Font Courier() => Type1Font.Courier();
         public static Type1Font CourierBold() => Type1Font.CourierBold();
