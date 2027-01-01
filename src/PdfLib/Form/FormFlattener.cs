@@ -82,7 +82,7 @@ namespace PdfLib.Form
 
             public byte[] Run(string[]? only, string[] excluded)
             {
-                foreach (var name in (only ?? new string[0]).Concat(excluded))
+                foreach (var name in only ?? new string[0])
                 {
                     if (!_tree.Fields.Any(field => Matches(field.Name, new[] { name })))
                         throw FormException.FieldNotFound(name);

@@ -287,8 +287,8 @@ document.Form.AddCheckbox("agree").SetPosition(50, 660);
 document.Save("form.pdf");
 
 new FormFiller(File.ReadAllBytes("form.pdf"))
-    .SetValue("name", "Alice")
-    .SetValue("agree", true)
+    .SetFieldValue("name", "Alice")
+    .SetFieldValue("agree", true)
     .Save("filled.pdf");
 
 FormFlattener.FromFile("filled.pdf").Save("flat.pdf");

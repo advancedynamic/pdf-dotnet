@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PdfLib.Exception;
 using PdfLib.Parser.Objects;
 
 namespace PdfLib.Form
@@ -52,6 +53,8 @@ namespace PdfLib.Form
     /// </summary>
     internal sealed class FieldTree
     {
+        private const int MaxDepth = 200;
+
         private static readonly string[] Inheritable = { "FT", "Ff", "V", "DV", "DA", "Q", "MaxLen", "Opt" };
 
         private readonly Func<PdfObject?, PdfObject?> _resolve;
@@ -140,11 +143,11 @@ namespace PdfLib.Form
         {
             var fields = new List<FieldNode>();
             var visited = new HashSet<PdfDictionary>();
-            var stack = new Stack<(FieldWidget Field, string? Parent, Dictionary<string, PdfObject> Inherited)>();
-            Push(stack, GetItems(Form?.Get("Fields")), null, new Dictionary<string, PdfObject>());
+            var stack = new Stack<(FieldWidget Field, string? Parent, Dictionary<string, PdfObject> Inherited, int Depth)>();
+            Push(stack, GetItems(Form?.Get("Fields")), null, new Dictionary<string, PdfObject>(), 1);
             while (stack.Count > 0)
             {
-                var (field, name, inherited) = stack.Pop();
+                var (field, name, inherited, depth) = stack.Pop();
                 if (!visited.Add(field.Dictionary))
                     continue;
                 if (Resolve(field.Dictionary.Get("T")) is PdfString partial && partial.Bytes.Length > 0)
@@ -177,19 +180,21 @@ namespace PdfLib.Form
                         attributes[key] = value;
                 }
 
-                Push(stack, children, name, attributes);
+                if (depth == MaxDepth)
+                    throw new FormException("The form fields are nested too deeply");
+                Push(stack, children, name, attributes, depth + 1);
             }
 
             return fields;
         }
 
-        private void Push(Stack<(FieldWidget, string?, Dictionary<string, PdfObject>)> stack, IEnumerable<PdfObject> fields,
-            string? parent, Dictionary<string, PdfObject> inherited)
+        private void Push(Stack<(FieldWidget, string?, Dictionary<string, PdfObject>, int)> stack, IEnumerable<PdfObject> fields,
+            string? parent, Dictionary<string, PdfObject> inherited, int depth)
         {
             foreach (var field in fields.Reverse())
             {
                 if (Resolve(field) is PdfDictionary dictionary)
-                    stack.Push((new FieldWidget(field as PdfReference, dictionary), parent, inherited));
+                    stack.Push((new FieldWidget(field as PdfReference, dictionary), parent, inherited, depth));
             }
         }
     }

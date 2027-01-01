@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using PdfLib.Form;
@@ -20,6 +21,8 @@ namespace PdfLib.Manipulation
         private readonly PdfArray _fields = new PdfArray();
         private readonly PdfArray _order = new PdfArray();
         private readonly Dictionary<string, PdfDictionary> _resources = new Dictionary<string, PdfDictionary>();
+        private readonly SortedDictionary<string, PdfObject> _scripts = new SortedDictionary<string, PdfObject>(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _numbers = new Dictionary<string, int>();
         private PdfDictionary? _defaults;
         private bool _needsAppearances;
         private int _compared;
@@ -79,7 +82,23 @@ namespace PdfLib.Manipulation
             fields.ForEach(_fields.Add);
             foreach (var copy in reader.GetItems(form.Get("CO")).Select(source.Copier.GetCopy).Where(copy => copy != null))
                 _order.Add(copy!);
+
+            // Fields can call functions that are defined for the whole document.
+            foreach (var (name, value) in source.ReadNames("JavaScript"))
+            {
+                var unique = _scripts.ContainsKey(name) ? GetFreeName(name, _scripts.ContainsKey) : name;
+                if (source.Copier.Copy(value) is { } script && !(script is PdfNull))
+                    _scripts[unique] = script;
+            }
+
             _needsAppearances |= (reader.Resolve(form.Get("NeedAppearances")) as PdfBoolean)?.Value ?? false;
+        }
+
+        /// <summary>Gets the name tree with the scripts of the forms, or null if there are none.</summary>
+        public PdfDictionary? BuildScripts()
+        {
+            return _scripts.Count == 0 ? null : new PdfDictionary().Set("Names",
+                new PdfArray(_scripts.SelectMany(item => new[] { PdfString.Literal(item.Key), item.Value })));
         }
 
         /// <summary>Gets the combined form, or null if there are no fields.</summary>
@@ -114,10 +133,7 @@ namespace PdfLib.Manipulation
                 var name = text.GetTextValue();
                 if (_names.Contains(name))
                 {
-                    var number = 2;
-                    while (_names.Contains(name + "_" + number) || claimed.Contains(name + "_" + number))
-                        number++;
-                    name += "_" + number;
+                    name = GetFreeName(name, other => _names.Contains(other) || claimed.Contains(other));
                     field.Set("T", PdfString.FromText(name));
                 }
 
@@ -125,6 +141,18 @@ namespace PdfLib.Manipulation
             }
 
             _names.UnionWith(claimed);
+        }
+
+        private string GetFreeName(string name, Func<string, bool> isTaken)
+        {
+            // Goes on with the last number, since a file can have any number of fields with the same name.
+            if (!_numbers.TryGetValue(name, out var number))
+                number = 1;
+            do
+                number++;
+            while (isTaken(name + "_" + number));
+            _numbers[name] = number;
+            return name + "_" + number;
         }
 
         /// <summary>Adds the default resources of a form, and returns the new names of renamed fonts.</summary>

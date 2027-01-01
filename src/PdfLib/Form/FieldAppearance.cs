@@ -18,8 +18,9 @@ namespace PdfLib.Form
         private const double LineHeight = 1.15;
         private const double MinFontSize = 4;
         private const double MaxAutoFontSize = 12;
+        private const int MaxDefaultsLength = 4096;
         private const string SelectionColor = "0.6 0.75686 0.8549 rg";
-        private const string Number = @"-?(?:\d+\.?\d*|\.\d+)";
+        private const string Number = @"-?(?:\d+(?:\.\d*)?|\.\d+)";
 
         private static readonly Regex FontOperator =
             new Regex(@"/([^\s/()<>\[\]{}%]+)\s+(" + Number + @")\s+Tf\b", RegexOptions.CultureInvariant);
@@ -106,6 +107,7 @@ namespace PdfLib.Form
             var options = _tree.GetOptions(field);
             if (options.Count == 0)
                 options = selected.Select(value => (value, value)).ToList();
+            var chosen = new HashSet<string>(selected);
 
             var border = GetBorderWidth(widget);
             var padding = Math.Max(1, border) * 2;
@@ -116,7 +118,7 @@ namespace PdfLib.Form
             var innerWidth = Math.Max(0, box.Width - 2 * border);
             var innerHeight = Math.Max(0, box.Height - 2 * border);
 
-            options = GetVisibleOptions(options, selected, _tree.GetInt(field, "TI"), innerHeight / lineHeight);
+            options = GetVisibleOptions(options, chosen, _tree.GetInt(field, "TI"), innerHeight / lineHeight);
             var texts = options.Select(option => option.Display.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ')).ToList();
             if (SelectFont(fontName, string.Concat(texts)) is not { } font)
                 return null;
@@ -126,7 +128,7 @@ namespace PdfLib.Form
             var top = box.Height - border;
             for (var i = 0; i < options.Count; i++)
             {
-                if (selected.Contains(options[i].Value))
+                if (chosen.Contains(options[i].Value))
                     content.Append($"{SelectionColor}\n{Format(border, top - (i + 1) * lineHeight, innerWidth, lineHeight)} re f\n");
             }
 
@@ -151,6 +153,8 @@ namespace PdfLib.Form
         /// <summary>Uses other names for the fonts in a default appearance string.</summary>
         public static string RenameFonts(string appearance, IReadOnlyDictionary<string, string> names)
         {
+            if (appearance.Length > MaxDefaultsLength)
+                return appearance; // It is not used either.
             return FontOperator.Replace(appearance, match =>
                 names.TryGetValue(PdfName.Parse("/" + match.Groups[1].Value).Value, out var name)
                     ? PdfName.Create(name).ToPdfString() + match.Value.Substring(match.Groups[1].Length + 1)
@@ -158,7 +162,7 @@ namespace PdfLib.Form
         }
 
         private static List<(string Value, string Display)> GetVisibleOptions(List<(string Value, string Display)> options,
-            IReadOnlyList<string> selected, int first, double lines)
+            HashSet<string> selected, int first, double lines)
         {
             var whole = (int)Math.Max(1, Math.Min(options.Count, Math.Floor(lines)));
             if (first < 0 || first >= options.Count)
@@ -198,6 +202,8 @@ namespace PdfLib.Form
         private (string Font, double Size, string Color) ReadDefaults(FieldNode field, PdfDictionary widget)
         {
             var text = (_tree.Resolve(widget.Get("DA") ?? field.Get("DA") ?? _tree.Form?.Get("DA")) as PdfString)?.Value ?? "";
+            if (text.Length > MaxDefaultsLength)
+                text = "";
             var font = FontOperator.Matches(text).Cast<Match>().LastOrDefault();
             var color = ColorOperator.Matches(text).Cast<Match>().LastOrDefault();
             return (font == null ? "Helv" : PdfName.Parse("/" + font.Groups[1].Value).Value,

@@ -78,9 +78,17 @@ namespace PdfLib.Manipulation
             foreach (var entry in Reader.GetDictionary(catalog.Get("Dests")) ?? new PdfDictionary())
                 AddDestination(entry.Key, entry.Value);
 
+            foreach (var (name, value) in ReadNames("Dests"))
+                AddDestination(name, value);
+            return _destinations;
+        }
+
+        /// <summary>Gets the entries of a name tree.</summary>
+        public IEnumerable<(string Name, PdfObject Value)> ReadNames(string category)
+        {
             var visited = new HashSet<PdfDictionary>();
             var stack = new Stack<PdfObject?>();
-            stack.Push(Reader.GetDictionary(catalog.Get("Names"))?.Get("Dests"));
+            stack.Push(Reader.GetDictionary(Reader.GetCatalog().Get("Names"))?.Get(category));
             while (stack.Count > 0)
             {
                 var node = Reader.GetDictionary(stack.Pop());
@@ -90,14 +98,12 @@ namespace PdfLib.Manipulation
                 for (var i = 0; i + 1 < names.Count; i += 2)
                 {
                     if (Reader.Resolve(names[i]) is PdfString name)
-                        AddDestination(name.Value, names[i + 1]);
+                        yield return (name.Value, names[i + 1]);
                 }
 
                 foreach (var kid in Reader.GetItems(node.Get("Kids")).Reverse())
                     stack.Push(kid);
             }
-
-            return _destinations;
         }
 
         private void AddDestination(string name, PdfObject value)

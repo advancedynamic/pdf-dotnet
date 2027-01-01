@@ -135,5 +135,6 @@ BenchmarkDotNet.Artifacts/
 
 # Project-specific
 *.pdf
+!tests/PdfLib.Tests/Security/Encrypted/*.pdf
 output/
 CLAUDE.md

@@ -22,8 +22,8 @@ namespace PdfLib.Form
     /// <example>
     /// <code>
     /// FormFiller.FromFile("form.pdf")
-    ///     .SetValue("name", "Alice")
-    ///     .SetValue("agree", true)
+    ///     .SetFieldValue("name", "Alice")
+    ///     .SetFieldValue("agree", true)
     ///     .Save("filled.pdf");
     /// </code>
     /// </example>
@@ -53,7 +53,7 @@ namespace PdfLib.Form
         /// Gets the values in the document: a string, an array of strings for several selected options, or null.
         /// For check boxes and radio buttons it is the name of the state, which is "Off" if nothing is selected.
         /// </summary>
-        public IReadOnlyDictionary<string, object?> GetValues()
+        public IReadOnlyDictionary<string, object?> GetFieldValues()
         {
             var values = new Dictionary<string, object?>();
             foreach (var field in _tree.Fields)
@@ -78,17 +78,17 @@ namespace PdfLib.Form
         /// A text or number for text fields; true, false or a state for check boxes; the value for radio buttons;
         /// the value or the text of an option for lists, or several of them
         /// </param>
-        public FormFiller SetValue(string name, object? value)
+        public FormFiller SetFieldValue(string name, object? value)
         {
             _values[name ?? throw new ArgumentNullException(nameof(name))] = value;
             return this;
         }
 
         /// <summary>Sets several values.</summary>
-        public FormFiller SetValues(IEnumerable<KeyValuePair<string, object?>> values)
+        public FormFiller SetFieldValues(IEnumerable<KeyValuePair<string, object?>> values)
         {
             foreach (var item in values)
-                SetValue(item.Key, item.Value);
+                SetFieldValue(item.Key, item.Value);
             return this;
         }
 

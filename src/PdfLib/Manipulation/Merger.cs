@@ -163,6 +163,8 @@ namespace PdfLib.Manipulation
             catalog.Set("Pages", tree);
             if (forms.Build() is { } form)
                 catalog.Set("AcroForm", form);
+            if (forms.BuildScripts() is { } scripts)
+                catalog.Set("Names", new PdfDictionary().Set("JavaScript", scripts));
             if (outlines.Build() is { } outline)
                 catalog.Set("Outlines", outline);
             if (layers.Build() is { } properties)
