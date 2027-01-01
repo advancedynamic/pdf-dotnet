@@ -9,6 +9,7 @@ using FluentAssertions;
 using PdfLib.Conversion;
 using PdfLib.Document;
 using PdfLib.Exception;
+using PdfLib.Extraction;
 using PdfLib.Font;
 using PdfLib.Page;
 using Xunit;
@@ -488,6 +489,42 @@ namespace PdfLib.Tests.Conversion
 
         private static string Frame(int x, int y, int width, int height) =>
             $"<a:xfrm><a:off x=\"{x * 12700}\" y=\"{y * 12700}\"/><a:ext cx=\"{width * 12700}\" cy=\"{height * 12700}\"/></a:xfrm>";
+    }
+
+    public class OfficeFontTests
+    {
+        private const string Text = "\u0141\u00F3d\u017A \u0416\u0443\u043A";
+
+        public static IEnumerable<object[]> Files => new[]
+        {
+            new object[]
+            {
+                new DocxToPdfConverter(new DocxToPdfOptions { DefaultFontFamily = "Roboto" }),
+                Docx($"<w:p><w:r><w:t>{Text}</w:t></w:r></w:p>"),
+            },
+            new object[]
+            {
+                new XlsxToPdfConverter(new XlsxToPdfOptions { DefaultFontFamily = "Roboto" }),
+                Xlsx($"<row><c t=\"inlineStr\"><is><t>{Text}</t></is></c></row>"),
+            },
+            new object[]
+            {
+                new PptxToPdfConverter(new PptxToPdfOptions { UseSlideSize = false }),
+                Pptx(new[] { $"<p:sp><p:txBody><a:p><a:r><a:rPr><a:latin typeface=\"Roboto\"/></a:rPr><a:t>{Text}</a:t></a:r></a:p></p:txBody></p:sp>" }),
+            },
+        };
+
+        [Theory]
+        [MemberData(nameof(Files))]
+        public void EmbeddedFontsHaveOtherCharacters(OfficeConverter converter, byte[] file)
+        {
+            converter.ConvertToDocument(file);
+            converter.Warnings.Should().ContainSingle();
+
+            converter.RegisterFont("Roboto", FontFactory.FromFile(Path.Combine(AppContext.BaseDirectory, "fonts", "Roboto-Regular.ttf")));
+            TextExtractor.FromBytes(converter.Convert(file)).ExtractText(0).Should().Contain(Text);
+            converter.Warnings.Should().BeEmpty();
+        }
     }
 
     public class OfficeLimitsTests
