@@ -385,7 +385,8 @@ document.Save("invoice.pdf");
 
 Anything that PDF/A does not allow throws a `PdfAException` with the reason. Most often that is a standard font, because
 all fonts have to be embedded, or a character that the font does not have. Form fields, CMYK colors and the `Table` class
-are not supported in this mode, and existing files are not converted. Attachments need PDF/A-3b, or an ordinary PDF.
+are not supported in this mode, and existing files are not converted. For the converters,
+register the fonts with `RegisterFont` and set `DefaultFontFamily` to one of them. Attachments need PDF/A-3b, or an ordinary PDF.
 
 `AttachmentAdder` in `PdfLib.Manipulation` attaches files to an existing document. When a PDF/A file is changed, its claim
 to conform to PDF/A is removed; only `Optimizer` keeps it. To sign such a file, give `PdfSigner` an embedded font with

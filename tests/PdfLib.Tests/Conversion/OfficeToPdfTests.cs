@@ -509,7 +509,7 @@ namespace PdfLib.Tests.Conversion
             },
             new object[]
             {
-                new PptxToPdfConverter(new PptxToPdfOptions { UseSlideSize = false }),
+                new PptxToPdfConverter(new PptxToPdfOptions { UseSlideSize = false, DefaultFontFamily = "Roboto" }),
                 Pptx(new[] { $"<p:sp><p:txBody><a:p><a:r><a:rPr><a:latin typeface=\"Roboto\"/></a:rPr><a:t>{Text}</a:t></a:r></a:p></p:txBody></p:sp>" }),
             },
         };

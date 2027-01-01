@@ -19,6 +19,7 @@ using PdfLib.Manipulation;
 using PdfLib.Parser;
 using PdfLib.Parser.Objects;
 using PdfLib.Security;
+using PdfLib.Tests.Conversion;
 using PdfLib.Writer;
 using Xunit;
 
@@ -53,6 +54,17 @@ namespace PdfLib.Tests.Archive
             return document;
         }
 
+        /// <summary>Creates a document with the same image twice, so that it can be optimized.</summary>
+        private static byte[] CreateLargeDocument()
+        {
+            var document = CreateDocument();
+            var pixels = new byte[30000];
+            new Random(1).NextBytes(pixels);
+            document.GetPage(1).DrawImage(Image.FromRawData(pixels, 100, 100), 0, 0)
+                .DrawImage(Image.FromRawData((byte[])pixels.Clone(), 100, 100), 200, 0);
+            return document.Render();
+        }
+
         private static X509Certificate2 CreateCertificate()
         {
             var request = new CertificateRequest("CN=Test", RSA.Create(2048), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -76,13 +88,25 @@ namespace PdfLib.Tests.Archive
             var html = new HtmlConverter().RegisterFont("Roboto", Roboto())
                 .Convert("<body style='font-family:Roboto'><h1>A</h1><ol><li>B</ol><table border=1><tr><td>C</table>");
             using var certificate = CreateCertificate();
+            var large = CreateLargeDocument();
+            var optimized = new Optimizer().LoadContent(large).SetLevel(Optimizer.LevelMaximum).Optimize();
+            optimized.Length.Should().BeLessThan(large.Length);
+            var office = OfficeFontTests.Files.Select(item =>
+            {
+                var converter = (OfficeConverter)item[0];
+                converter.RegisterFont("Roboto", Roboto());
+                return converter.ConvertToDocument((byte[])item[1]).SetPdfA(PdfAConformance.PdfA2b).Render();
+            }).ToList();
             var verdicts = Validate(new Dictionary<string, (string, byte[])>
             {
+                ["docx"] = ("2b", office[0]),
+                ["xlsx"] = ("2b", office[1]),
+                ["pptx"] = ("2b", office[2]),
                 ["plain"] = ("2b", plain),
                 ["rich"] = ("2b", CreateRichDocument(PdfAConformance.PdfA2b).Render()),
                 ["html"] = ("2b", html.SetPdfA(PdfAConformance.PdfA2b).Render()),
                 ["attachments"] = ("3b", attached),
-                ["optimized"] = ("3b", new Optimizer().LoadContent(attached).Optimize()),
+                ["optimized"] = ("2b", optimized),
                 ["invisible signature"] = ("2b", new PdfSigner(certificate).SetFieldPosition(0, 0, 0, 0).Sign(plain)),
                 ["visible signature"] = ("2b", new PdfSigner(certificate).SetFont(Roboto()).SetReason("\u0416 \u4E2D").Sign(plain)),
                 ["control"] = ("2b", CreateRichDocument(null).Render()),
@@ -287,7 +311,10 @@ namespace PdfLib.Tests.Archive
             var original = CreateDocument().SetAuthor("Siti & Budi").Render();
             string Read(byte[] pdf) => Encoding.UTF8.GetString(GetMetadata(pdf) ?? new byte[0]);
             Read(original).Should().Contain(Claim);
-            Read(new Optimizer().LoadContent(original).Optimize()).Should().Contain(Claim);
+            var large = CreateLargeDocument();
+            var optimized = new Optimizer().LoadContent(large).SetLevel(Optimizer.LevelMaximum).Optimize();
+            optimized.Length.Should().BeLessThan(large.Length);
+            Read(optimized).Should().Contain(Claim);
 
             var encrypted = new Encryptor().LoadContent(original).SetPasswords("", "b").Encrypt();
             foreach (var changed in new[]
