@@ -398,11 +398,15 @@ namespace PdfLib.Tests
             Single(Replace(pdf, value)).Errors.Should().ContainSingle().Which.Should().Contain("too deeply");
         }
 
-        [Fact]
-        public void StringInSeveralParts_IsRefused()
+        [Theory]
+        [InlineData("30082406040130040180", true)]
+        [InlineData("300C040A300824060401300401800000", true)] // within another string
+        [InlineData("3012041024060401300401801122334455667788", false)] // only looks like one
+        public void StringInSeveralParts_IsRefused(string hex, bool isRefused)
         {
-            var value = new byte[] { 0x30, 8, 0x24, 6, 4, 1, 0x30, 4, 1, 0x80 };
-            Single(Replace(Sign(Document()), value)).Errors.Should().ContainSingle().Which.Should().Contain("several parts");
+            var value = Enumerable.Range(0, hex.Length / 2).Select(i => Convert.ToByte(hex.Substring(2 * i, 2), 16)).ToArray();
+            var error = Single(Replace(Sign(Document()), value)).Errors.Should().ContainSingle().Which;
+            error.Contains("several parts").Should().Be(isRefused);
         }
 
         [Fact]

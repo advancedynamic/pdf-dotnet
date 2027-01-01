@@ -20,7 +20,9 @@ namespace PdfLib.Security.Validation
         {
             if (data.Length < 2 || data[0] != 0x30)
                 throw Damaged();
-            var end = Scan(data, 0, data.Length, 0, out var nested);
+            var end = Scan(data, 0, data.Length, 0, out var nested, out var hasSplitString);
+            if (hasSplitString)
+                throw Split();
 
             // Strings can hold further values, for example the keys and extensions of certificates.
             var queue = new Stack<(int Start, int End, int Depth)>(nested);
@@ -29,7 +31,9 @@ namespace PdfLib.Security.Validation
                 var (start, stop, depth) = queue.Pop();
                 try
                 {
-                    Scan(data, start, stop, depth, out nested);
+                    // Random bytes can look like the start of a value, but they do not fill the string.
+                    if (Scan(data, start, stop, depth, out nested, out hasSplitString) != stop)
+                        hasSplitString = false;
                 }
                 catch (ParserException)
                 {
@@ -37,6 +41,8 @@ namespace PdfLib.Security.Validation
                     continue;
                 }
 
+                if (hasSplitString)
+                    throw Split();
                 foreach (var item in nested)
                     queue.Push(item);
             }
@@ -44,8 +50,10 @@ namespace PdfLib.Security.Validation
             return end;
         }
 
-        private static int Scan(byte[] data, int position, int limit, int depth, out List<(int, int, int)> nested)
+        private static int Scan(byte[] data, int position, int limit, int depth,
+            out List<(int, int, int)> nested, out bool hasSplitString)
         {
+            hasSplitString = false;
             nested = new List<(int, int, int)>();
             // Ends of the open values; -1 for an indefinite length.
             var open = new Stack<int>();
@@ -78,8 +86,7 @@ namespace PdfLib.Security.Validation
                 if (open.Count > 0)
                 {
                     var parent = parents.Pop();
-                    if (parent.IsString && parent.Parts > 0)
-                        throw new SecurityException("The signature value has a string in several parts");
+                    hasSplitString |= parent.IsString && parent.Parts > 0;
                     parents.Push((parent.IsString, parent.Parts + 1));
                 }
 
@@ -136,6 +143,9 @@ namespace PdfLib.Security.Validation
 
             return position;
         }
+
+        private static SecurityException Split() =>
+            new SecurityException("The signature value has a string in several parts");
 
         private static ParserException Damaged() => new ParserException("The signature value is damaged");
     }
